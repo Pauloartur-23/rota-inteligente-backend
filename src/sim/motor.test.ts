@@ -62,6 +62,12 @@ describe('motor da simulação', () => {
     expect(Math.max(...m.caminhoes.map((c) => c.esperaPatioMin ?? 0))).toBeGreaterThan(20)
   })
 
+  it('o rumo é a direção do deslocamento (a rota de teste vai para o sul)', () => {
+    const m = mundo(1)
+    rodar(m, 3)
+    expect(m.caminhoes[0].heading).toBeCloseTo(180, 0)
+  })
+
   it('o pátio escoa na capacidade do terminal (10 caminhões/h)', () => {
     const m = mundo(10)
     rodar(m, 60) // chegam juntos às ~08:12; 10 a 10/h levam ~1 h

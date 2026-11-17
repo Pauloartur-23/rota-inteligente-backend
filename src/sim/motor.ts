@@ -1,6 +1,6 @@
 // Motor da simulação: um passo = 1 minuto simulado. Puro (sem banco), para testar e para avançar vários minutos de uma vez.
 import { BERCOS_DESCARGA, MIN_CHAMADO_ATE_DESCARGA, PATIO, RAIO_CERCA_KM, TOLERANCIA_MIN } from '../config'
-import { acumulado, addMin, diffMin, distKm, hhmm, type LatLng, type Ponto, pontoNaRota } from '../util'
+import { acumulado, addMin, diffMin, distKm, hhmm, type LatLng, type Ponto, pontoNaRota, pt, rumo } from '../util'
 
 export type RotaM = { poly: LatLng[]; acc: number[]; duracaoMin: number }
 export type CotaM = { id: number; navioId: number; janelaInicio: Date; janelaFim: Date; horaSaidaSugerida: Date | null; status: string }
@@ -56,10 +56,13 @@ function mudar(c: CaminhaoM, status: string, agora: Date) {
   c.statusDesde = agora
 }
 
-function colocar(c: CaminhaoM, [lat, lng]: LatLng, heading = 0) {
+/** Move o caminhão. Andando, o rumo é a direção do próprio deslocamento (a linha que a tela desliza entre
+ *  as posições); parado ou quase parado, mantém o rumo que tinha em vez de girar para o norte. */
+function colocar(c: CaminhaoM, [lat, lng]: LatLng) {
+  const antes: LatLng = [c.posLat, c.posLng]
+  if (distKm(pt(antes), { lat, lng }) > 0.02) c.heading = rumo(antes, [lat, lng])
   c.posLat = lat
   c.posLng = lng
-  c.heading = heading
 }
 
 /** Vaga `i` numa grade (metros) centrada em `base`: colunas para leste, fileiras para o sul. */
@@ -93,8 +96,8 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
     }
     if (c.rota && (EM_VIAGEM.includes(c.status) || (c.status === 'no_patio' && c.progressoRota < 1))) {
       c.progressoRota = Math.min(1, c.progressoRota + 1 / Math.max(1, c.rota.duracaoMin))
-      const { pos, heading } = pontoNaRota(c.rota.poly, c.rota.acc, c.progressoRota)
-      colocar(c, pos, heading)
+      const { pos } = pontoNaRota(c.rota.poly, c.rota.acc, c.progressoRota)
+      colocar(c, pos)
     }
     if (EM_VIAGEM.includes(c.status) && distKm({ lat: c.posLat, lng: c.posLng }, PATIO) <= RAIO_CERCA_KM) {
       mudar(c, 'no_patio', agora) // cerca virtual de 2 km
@@ -119,8 +122,8 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
         const f = diffMin(agora, c.statusDesde) / MIN_CHAMADO_ATE_DESCARGA
         if (f >= 1) mudar(c, 'descarregando', agora)
         else {
-          const { pos, heading } = pontoNaRota(m.patioTerminal, accPT, f)
-          colocar(c, pos, heading)
+          const { pos } = pontoNaRota(m.patioTerminal, accPT, f)
+          colocar(c, pos)
         }
       } else if (c.status === 'descarregando' && c.statusDesde && diffMin(agora, c.statusDesde) >= minDescarga(t)) {
         mudar(c, 'concluido', agora)

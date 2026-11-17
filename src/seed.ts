@@ -101,12 +101,14 @@ export async function seed() {
  */
 export async function prepararAoIniciar() {
   const hoje = relogio.agora().toDateString()
-  const [terminais, emAndamento, cota] = await Promise.all([
+  const [terminais, emAndamento, cota, semSaida] = await Promise.all([
     prisma.terminal.count(),
     prisma.caminhao.count({ where: { status: { notIn: ['na_fila_empresa', 'liberado'] } } }),
     prisma.cota.findFirst({ orderBy: { id: 'asc' } }),
+    // plano incompleto: o servidor parou no meio de um seed (cotas criadas, horários ainda não calculados)
+    prisma.cota.count({ where: { caminhaoId: { not: null }, horaSaidaSugerida: null } }),
   ])
-  if (terminais && !emAndamento && cota?.janelaInicio.toDateString() === hoje) return false
+  if (terminais && !emAndamento && !semSaida && cota?.janelaInicio.toDateString() === hoje) return false
   await seed()
   return true
 }
