@@ -1,0 +1,29 @@
+{
+  "name": "rota-inteligente-backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "seed": "prisma db push --skip-generate --accept-data-loss && tsx src/seed-cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "gerar-rotas-demo": "tsx src/scripts/gerar-rotas-demo.ts",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "@prisma/client": "^6",
+    "dotenv": "^16.4.5",
+    "express": "^5.3.0",
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5",
+    "@types/node": "^20",
+    "prisma": "^6",
+    "tsx": "^4",
+    "typescript": "~5.9.0",
+    "vitest": "^3.2.4"
+  }
+}

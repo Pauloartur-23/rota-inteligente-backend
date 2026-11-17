@@ -1,0 +1,139 @@
+// Banco SQLite local (arquivo prisma/dev.db). Status e tipos são strings para manter o SQLite simples.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model Terminal {
+  id                        Int       @id @default(autoincrement())
+  nome                      String
+  lat                       Float
+  lng                       Float
+  capacidadeDescargaPorHora Int       @default(10)
+  vagasPatio                Int       @default(40)
+  status                    String    @default("operando") // operando | pausado
+  motivoPausa               String?
+  pausaAte                  DateTime? // previsão de retomada; as janelas são empurradas para depois dela
+  navios                    Navio[]
+  caminhoes                 Caminhao[]
+}
+
+model Navio {
+  id                Int            @id @default(autoincrement())
+  nome              String
+  terminalId        Int
+  terminal          Terminal       @relation(fields: [terminalId], references: [id])
+  tipoOperacao      String // exportacao | importacao
+  produto           String
+  toneladasTotais   Float
+  previsaoAtracacao DateTime
+  status            String         @default("programado") // programado | atracado | concluido
+  participacoes     Participacao[]
+  cotas             Cota[]
+}
+
+model Participacao {
+  id                   Int     @id @default(autoincrement())
+  navioId              Int
+  navio                Navio   @relation(fields: [navioId], references: [id], onDelete: Cascade)
+  empresaId            Int
+  empresa              Empresa @relation(fields: [empresaId], references: [id])
+  toneladasNoNavio     Float
+  toneladasJaNoArmazem Float   @default(0) // na importação: toneladas já retiradas
+
+  @@unique([navioId, empresaId])
+}
+
+model Empresa {
+  id            Int            @id @default(autoincrement())
+  nome          String
+  tipo          String // exportador | importador | cooperativa
+  cidade        String
+  lat           Float
+  lng           Float
+  participacoes Participacao[]
+  caminhoes     Caminhao[]
+  cotas         Cota[]
+}
+
+model Caminhao {
+  id                  Int       @id @default(autoincrement())
+  placa               String    @unique
+  motorista           String
+  telefone            String    @default("")
+  empresaId           Int
+  empresa             Empresa   @relation(fields: [empresaId], references: [id])
+  terminalId          Int // terminal de destino
+  terminal            Terminal  @relation(fields: [terminalId], references: [id])
+  origemNome          String
+  origemLat           Float
+  origemLng           Float
+  distanciaKm         Float     @default(0)
+  capacidadeToneladas Float     @default(37)
+  pesoKg              Int       @default(57000)
+  comprimentoM        Float     @default(19.8)
+  ordemFila           Int
+  status              String    @default("na_fila_empresa")
+  statusDesde         DateTime?
+  posLat              Float
+  posLng              Float
+  heading             Float     @default(0)
+  progressoRota       Float     @default(0)
+  horaSaidaReal       DateTime?
+  horaChegadaPatio    DateTime?
+  esperaPatioMin      Float? // preenchido quando o caminhão é chamado
+  rota                Rota?
+  cotas               Cota[]
+}
+
+model Rota {
+  id                  Int      @id @default(autoincrement())
+  caminhaoId          Int      @unique
+  caminhao            Caminhao @relation(fields: [caminhaoId], references: [id], onDelete: Cascade)
+  provedor            String // tomtom | osrm | demo
+  distanciaKm         Float
+  tempoSemTransitoMin Float
+  tempoComTransitoMin Float
+  atrasoTransitoMin   Float
+  partidaCalculada    DateTime
+  chegadaPrevista     DateTime
+  polyline            String // JSON [[lat, lng], ...]
+  trechos             String   @default("[]") // JSON [{ i0, i1, cor }]
+  calculadaEm         DateTime
+}
+
+model Cota {
+  id                Int       @id @default(autoincrement())
+  navioId           Int
+  navio             Navio     @relation(fields: [navioId], references: [id], onDelete: Cascade)
+  empresaId         Int
+  empresa           Empresa   @relation(fields: [empresaId], references: [id])
+  caminhaoId        Int?
+  caminhao          Caminhao? @relation(fields: [caminhaoId], references: [id])
+  janelaInicio      DateTime
+  janelaFim         DateTime
+  horaSaidaSugerida DateTime?
+  codigoAcesso      String    @unique
+  status            String    @default("disponivel") // disponivel | atribuida | usada | expirada | devolvida_pool
+}
+
+model Evento {
+  id        Int      @id @default(autoincrement())
+  hora      DateTime
+  tipo      String
+  descricao String
+  refs      String   @default("{}") // JSON
+}
+
+model UsoApi {
+  id         Int    @id @default(autoincrement())
+  data       String // AAAA-MM-DD
+  provedor   String
+  requisicoes Int   @default(0)
+
+  @@unique([data, provedor])
+}
