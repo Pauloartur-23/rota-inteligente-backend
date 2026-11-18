@@ -201,6 +201,24 @@ const resumoPedido = (p: { toneladas: number; cargas: { toneladas: number }[] })
   const dividido = p.cargas.reduce((t, c) => t + c.toneladas, 0)
   return { dividido, falta: Math.max(0, p.toneladas - dividido), status: dividido <= 0 ? 'aberto' : dividido >= p.toneladas ? 'planejado' : 'em_planejamento' }
 }
+/** Cria o pedido a partir do código que o cliente acompanha (empresa num navio); null se o código não existe. */
+async function pedidoDoCliente(codigo: string) {
+  const part = await prisma.participacao.findUnique({ where: { codigo }, include: { empresa: true, navio: true } })
+  if (!part) return null
+  return prisma.pedido.create({
+    data: {
+      codigo,
+      cliente: part.empresa.nome,
+      tipoOperacao: part.navio.tipoOperacao,
+      produto: part.navio.produto,
+      // na exportação o que falta levar ao porto; na importação o que falta retirar
+      toneladas: Math.max(1, part.toneladasNoNavio - part.toneladasJaNoArmazem),
+      origem: part.empresa.cidade,
+      navio: part.navio.nome,
+      prazo: part.navio.previsaoAtracacao,
+    },
+  })
+}
 const pedidoDaOrg = async (req: Request) => {
   const p = await prisma.pedido.findFirst({
     where: { id: idDe(req), transportadoraId: orgDe(req) },
@@ -218,7 +236,8 @@ transportadora.get('/transportadora/pedidos', equipe, async (req, res) => {
 // Abre o pedido do cliente pelo código; a partir daí ele fica com esta transportadora
 transportadora.post('/transportadora/pedidos/abrir', equipe, async (req, res) => {
   const { codigo } = z.object({ codigo: z.string().trim().toUpperCase().min(3).max(30) }).parse(req.body)
-  const p = await prisma.pedido.findUnique({ where: { codigo } })
+  // O código é o do cliente (Participacao.codigo, PED-XXXXX): na primeira vez vira um pedido desta transportadora
+  const p = (await prisma.pedido.findUnique({ where: { codigo } })) ?? (await pedidoDoCliente(codigo))
   if (!p) throw erro(404, 'Nenhum pedido com este código. Confira com o cliente.')
   if (p.transportadoraId && p.transportadoraId !== orgDe(req)) throw erro(409, 'Este pedido já está com outra transportadora')
   if (!p.transportadoraId) {

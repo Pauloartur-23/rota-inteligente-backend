@@ -22,8 +22,10 @@ O relógio simulado começa andando quando o servidor sobe (2 s reais = 1 min si
 ## API
 - `GET /api/mapa/estado`: terminais, navios, empresas, caminhões, rotas e comparação "sem sistema"
 - `POST /api/terminais/:id/pausar { motivo }` e `POST /api/terminais/:id/retomar`
+- Triagem (perfil triagem da própria triagem, ou admin): `POST /api/triagens/:id/ler { codigo }` lê o QR do motorista (código de acesso da cota) e põe o caminhão na primeira vaga livre; `POST /api/triagens/:id/liberar/:caminhaoId` libera para o terminal; `POST /api/triagens/:id/vagas/:vaga { estado }` marca a vaga como `disponivel`, `pausada` ou `indisponivel`. Nada é automático: o terminal só chama quem a triagem liberou
 - Porto e terminal: `GET/POST/PUT/DELETE /api/transportadoras` (delete em cascata), `PUT /api/terminais/:id/cota-diaria`, `PUT /api/terminais/:id/distribuicao` e `GET /api/porto/painel`
 - Locais e rotas: `GET /api/locais`, `PUT /api/locais/:tipo/:id` (admin), `POST /api/rotas/trajeto { lat, lng, terminalId }` (origem → triagem → terminal) e `GET /api/geocode?q=`
+- Cliente: `GET /api/pedidos/:codigo` (aberto, como código de rastreio): o pedido (carga do cliente num navio) e as viagens dos caminhões dele. O código (`PED-XXXXX`) aparece em Porto > Pedidos e navios
 - `GET /api/transito/incidentes` e `GET /api/transito/tiles/:z/:x/:y`: TomTom, só com `TOMTOM_API_KEY`
 - Socket.IO: `state:update` (a cada minuto simulado) e `alerta`
 

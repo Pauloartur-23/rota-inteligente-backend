@@ -8,6 +8,10 @@ export const ROTAS_PROVEDOR = process.env.ROTAS_PROVEDOR?.trim() || '' // "demo"
 export const PORTO = { nome: 'Porto de São Francisco do Sul', lat: -26.2417, lng: -48.6436 }
 export const RAIO_CERCA_KM = 1 // padrão da cerca de uma triagem nova (km)
 
+// Triagem: padrão até o cadastro da triagem definir quantos caminhões ela atende ao mesmo tempo.
+// Só o operador libera o caminhão (botão "Liberar caminhão"); não há liberação automática.
+export const ATENDIMENTOS_TRIAGEM_PADRAO = 2
+
 export const HORAS_OPERACAO = 8
 // Velocidade da simulação: milissegundos reais por minuto simulado (2000 = metade da velocidade de antes)
 export const MS_POR_MINUTO = 2000

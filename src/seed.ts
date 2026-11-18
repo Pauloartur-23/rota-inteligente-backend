@@ -3,7 +3,7 @@ import { prisma } from './db'
 import { relogio } from './relogio'
 import { gerarCotasDoTerminal } from './services/plano'
 import { vaga } from './sim/motor'
-import { addMin, hojeAs } from './util'
+import { addMin, codigoDoPedido, hojeAs } from './util'
 
 // Gerador fixo: o seed gera sempre as mesmas placas e nomes (a demonstração se repete igual).
 function sorteio(semente: number) {
@@ -71,7 +71,12 @@ export async function seed() {
         previsaoAtracacao: addMin(hojeAs(6), n.atracaEmDias * 1440),
         status: n.status,
         participacoes: {
-          create: n.participacoes.map(([empresa, noNavio, jaFeitas]) => ({ empresaId: empresas.get(empresa)!.id, toneladasNoNavio: noNavio, toneladasJaNoArmazem: jaFeitas })),
+          create: n.participacoes.map(([empresa, noNavio, jaFeitas]) => ({
+            empresaId: empresas.get(empresa)!.id,
+            toneladasNoNavio: noNavio,
+            toneladasJaNoArmazem: jaFeitas,
+            codigo: codigoDoPedido(n.nome, empresa),
+          })),
         },
       },
     })

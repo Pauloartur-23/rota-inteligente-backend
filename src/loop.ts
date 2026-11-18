@@ -5,6 +5,7 @@ import { relogio } from './relogio'
 import { seed } from './seed'
 import { MS_POR_MINUTO } from './config'
 import { triagemDo } from './services/routing'
+import { lerVagas } from './sim/motor'
 import { type CaminhaoM, type Mundo, passo, type RotaM, type Saida, type TerminalM } from './sim/motor'
 import { acumulado, addMin, diffMin, type LatLng } from './util'
 
@@ -65,7 +66,10 @@ export async function carregarMundo(): Promise<Mundo> {
           motivoPausa: t.motivoPausa,
           pausaAte: t.pausaAte,
           capacidadeDescargaPorHora: t.capacidadeDescargaPorHora,
-          ...triagemDo(t),
+          ...((d) => ({
+            ...d,
+            triagem: { ...d.triagem, id: t.triagem?.id ?? null, vagas: t.triagem ? lerVagas(t.triagem.estadoVagas, t.triagem.atendimentosSimultaneos) : [] },
+          }))(triagemDo(t)),
         },
       ]),
     ),
@@ -83,7 +87,7 @@ export async function carregarMundo(): Promise<Mundo> {
 }
 
 const fotoC = (c: CaminhaoM) =>
-  JSON.stringify([c.status, c.statusDesde, c.posLat, c.posLng, c.heading, c.progressoRota, c.horaSaidaReal, c.horaChegadaPatio, c.esperaPatioMin])
+  JSON.stringify([c.status, c.statusDesde, c.posLat, c.posLng, c.heading, c.progressoRota, c.horaSaidaReal, c.horaChegadaPatio, c.esperaPatioMin, c.vagaTriagem])
 const fotoT = (t: TerminalM) => JSON.stringify([t.status, t.motivoPausa, t.pausaAte])
 
 function fotografar(m: Mundo) {
@@ -111,6 +115,7 @@ async function salvar(m: Mundo, antes: ReturnType<typeof fotografar>, s: Saida) 
             horaSaidaReal: c.horaSaidaReal,
             horaChegadaPatio: c.horaChegadaPatio,
             esperaPatioMin: c.esperaPatioMin,
+            vagaTriagem: c.vagaTriagem,
           },
         }),
       )
@@ -140,6 +145,8 @@ export function estadoDinamico(m: Mundo) {
   const r = {
     agora: relogio.agora(),
     terminais: [...m.terminais.values()].map(({ id, status, motivoPausa, pausaAte }) => ({ id, status, motivoPausa, pausaAte })),
+    // vagas de cada triagem (terminais que dividem a triagem repetem a mesma: fica a última)
+    triagens: [...new Map([...m.terminais.values()].flatMap((t) => (t.triagem.id ? [[t.triagem.id, { id: t.triagem.id, vagas: t.triagem.vagas }] as const] : []))).values()],
     caminhoes: m.caminhoes.map((c) => ({
       id: c.id,
       status: c.status,
@@ -151,6 +158,7 @@ export function estadoDinamico(m: Mundo) {
       horaSaidaReal: c.horaSaidaReal,
       horaChegadaPatio: c.horaChegadaPatio,
       esperaPatioMin: c.esperaPatioMin,
+      vagaTriagem: c.vagaTriagem,
     })),
     rotasMudaram: sujo.rotas, // janelas/rotas recalculadas: o cliente recarrega o estado completo
   }

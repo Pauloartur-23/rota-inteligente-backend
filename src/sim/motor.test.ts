@@ -2,8 +2,8 @@ import '../tz'
 import { describe, expect, it } from 'vitest'
 import { BERCOS_DESCARGA } from '../config'
 import { TRIAGEM_SEED as PATIO } from '../dados-seed'
-import { acumulado, addMin, hojeAs, type LatLng } from '../util'
-import { type CaminhaoM, type Mundo, passo, type Saida } from './motor'
+import { acumulado, addMin, diffMin, hojeAs, type LatLng } from '../util'
+import { type CaminhaoM, type Mundo, passo, type Saida, type TerminalM } from './motor'
 
 // Rota reta de 10 km ao norte do pátio até ele, 12 min de viagem
 const poly: LatLng[] = Array.from({ length: 11 }, (_, i) => [PATIO.lat + ((10 - i) * 1) / 110.574, PATIO.lng])
@@ -29,22 +29,44 @@ function mundo(n: number, terminal: Partial<Mundo['terminais'] extends Map<numbe
     horaSaidaReal: null,
     horaChegadaPatio: null,
     esperaPatioMin: null,
+    vagaTriagem: null,
     cota: null as CaminhaoM['cota'],
     cotas: [{ id: i + 1, navioId: 1, janelaInicio: addMin(T0, 30), janelaFim: addMin(T0, 90), horaSaidaSugerida: T0, status: 'atribuida' }],
     rota,
     garagem: null,
   }))
   for (const c of caminhoes) c.cota = c.cotas[0]
-  const t = { id: 1, nome: 'T', lat: PATIO.lat + 0.03, lng: PATIO.lng, status: 'operando', motivoPausa: null, pausaAte: null, capacidadeDescargaPorHora: 10, triagem: { lat: PATIO.lat, lng: PATIO.lng, raioKm: 2 }, caminhoTriagem: [] as LatLng[], ...terminal }
+  const t = { id: 1, nome: 'T', lat: PATIO.lat + 0.03, lng: PATIO.lng, status: 'operando', motivoPausa: null, pausaAte: null, capacidadeDescargaPorHora: 10, triagem: { lat: PATIO.lat, lng: PATIO.lng, raioKm: 2, id: 1, vagas: ['disponivel', 'disponivel'] as TerminalM['triagem']['vagas'] }, caminhoTriagem: [] as LatLng[], ...terminal }
   t.caminhoTriagem = [[PATIO.lat, PATIO.lng], [t.lat, t.lng]]
   return { terminais: new Map([[1, t]]), caminhoes }
 }
 
-function rodar(m: Mundo, minutos: number, aCada?: (m: Mundo, agora: Date) => void, desde = 0) {
+/**
+ * Operador da triagem (a triagem não faz nada sozinha): libera quem está em atendimento há `apos` min
+ * (POST /triagens/:id/liberar) e lê o QR de quem chegou para cada vaga disponível e livre (POST /triagens/:id/ler).
+ */
+function operador(m: Mundo, agora: Date, apos = 0) {
+  for (const tri of new Set([...m.terminais.values()].map((t) => t.triagem))) {
+    const daqui = m.caminhoes.filter((c) => m.terminais.get(c.terminalId)!.triagem === tri)
+    for (const c of daqui) {
+      if (c.status === 'em_triagem' && diffMin(agora, c.statusDesde!) >= apos) Object.assign(c, { status: 'triado', statusDesde: agora, vagaTriagem: null })
+    }
+    tri.vagas.forEach((e, i) => {
+      if (e !== 'disponivel' || daqui.some((c) => c.status === 'em_triagem' && c.vagaTriagem === i)) return
+      const prox = daqui
+        .filter((c) => c.status === 'no_patio' && c.progressoRota >= 1)
+        .sort((a, b) => +(a.horaChegadaPatio ?? 0) - +(b.horaChegadaPatio ?? 0) || a.id - b.id)[0]
+      if (prox) Object.assign(prox, { status: 'em_triagem', statusDesde: agora, vagaTriagem: i })
+    })
+  }
+}
+
+function rodar(m: Mundo, minutos: number, aCada?: (m: Mundo, agora: Date) => void, desde = 0, comOperador = true) {
   const s: Saida = { eventos: [], concluidos: [] }
   for (let i = desde + 1; i <= desde + minutos; i++) {
     const agora = addMin(T0, i)
     passo(m, agora, s)
+    if (comOperador) operador(m, agora)
     aCada?.(m, agora)
   }
   return s
@@ -59,7 +81,7 @@ describe('motor da simulação', () => {
       const ocupados = m.caminhoes.filter((c) => c.status === 'chamado' || c.status === 'descarregando').length
       expect(ocupados).toBeLessThanOrEqual(BERCOS_DESCARGA)
     })
-    expect([...vistos]).toEqual(expect.arrayContaining(['a_caminho', 'no_patio', 'chamado', 'descarregando', 'concluido']))
+    expect([...vistos]).toEqual(expect.arrayContaining(['a_caminho', 'no_patio', 'em_triagem', 'triado', 'chamado', 'descarregando', 'concluido']))
     expect(m.caminhoes.every((c) => c.status === 'concluido' && c.cota?.status === 'usada')).toBe(true)
     expect(s.concluidos).toHaveLength(5)
     expect(s.concluidos[0]).toEqual({ navioId: 1, empresaId: 1, toneladas: 37 })
@@ -85,7 +107,7 @@ describe('motor da simulação', () => {
   it('terminal pausado não chama ninguém do pátio e retoma sozinho no fim da pausa', () => {
     const m = mundo(2, { status: 'pausado', motivoPausa: 'chuva', pausaAte: addMin(T0, 60) })
     rodar(m, 59)
-    expect(m.caminhoes.every((c) => c.status === 'no_patio')).toBe(true)
+    expect(m.caminhoes.every((c) => ['no_patio', 'em_triagem', 'triado'].includes(c.status))).toBe(true)
     const s = rodar(m, 1, undefined, 59)
     expect(m.terminais.get(1)!.status).toBe('operando')
     expect(s.eventos.map((e) => e.tipo)).toContain('retomada')
@@ -106,13 +128,28 @@ describe('triagem de cada terminal', () => {
     const m = mundo(2)
     const t1 = m.terminais.get(1)!
     // terminal 2 com outra triagem no meio da rota (5 km antes do pátio do terminal 1), cerca de 0,5 km
-    const longe = { lat: poly[5][0], lng: poly[5][1], raioKm: 0.5 }
+    const longe = { lat: poly[5][0], lng: poly[5][1], raioKm: 0.5, id: 2, vagas: [] as TerminalM['triagem']['vagas'] }
     m.terminais.set(2, { ...t1, id: 2, nome: 'T2', triagem: longe, caminhoTriagem: [[longe.lat, longe.lng], [t1.lat, t1.lng]], status: 'pausado', pausaAte: addMin(T0, 999) })
     m.caminhoes[1].terminalId = 2
-    rodar(m, 7) // 5 km em 6 min: o do terminal 2 chega à triagem dele; o do terminal 1 ainda precisa de 8 km
+    rodar(m, 7, undefined, 0, false) // 5 km em 6 min: o do terminal 2 chega à triagem dele; o do terminal 1 ainda precisa de 8 km
     // terminal 2 pausado não chama: ele fica esperando na triagem dele
     expect(m.caminhoes[1].status).toBe('no_patio')
     expect(m.caminhoes[0].status).toBe('a_caminho') // o do terminal 1 ainda está longe da triagem dele
+  })
+})
+
+describe('vagas da triagem', () => {
+  it('sem o operador ninguém entra nem sai das vagas; vaga pausada ou indisponível não recebe', () => {
+    const m = mundo(4)
+    const tri = m.terminais.get(1)!.triagem
+    tri.vagas = ['disponivel', 'pausada', 'indisponivel']
+    rodar(m, 60, undefined, 0, false) // chegam (~08:12) e ninguém lê QR
+    expect(m.caminhoes.every((c) => c.status === 'no_patio')).toBe(true)
+    operador(m, addMin(T0, 60), 999) // lê os QRs: só a vaga disponível recebe
+    expect(m.caminhoes.filter((c) => c.status === 'em_triagem').map((c) => c.vagaTriagem)).toEqual([0])
+    rodar(m, 30, undefined, 60, false) // sem liberar, ele não sai da vaga
+    expect(m.caminhoes.filter((c) => c.status === 'em_triagem')).toHaveLength(1)
+    expect(m.caminhoes.filter((c) => c.status === 'no_patio')).toHaveLength(3)
   })
 })
 
@@ -124,7 +161,7 @@ describe('volta e carrossel', () => {
       const c = m.caminhoes[0]
       if (vistos.at(-1) !== c.status) vistos.push(c.status)
     })
-    expect(vistos).toEqual(['a_caminho', 'no_patio', 'chamado', 'descarregando', 'retornando', 'concluido'])
+    expect(vistos).toEqual(['a_caminho', 'no_patio', 'em_triagem', 'triado', 'chamado', 'descarregando', 'retornando', 'concluido'])
     const c = m.caminhoes[0]
     // fim da volta = começo da rota da ida (a origem), sem salto: ~10 km do pátio
     expect(Math.abs(c.posLat - poly[0][0])).toBeLessThan(0.002)
@@ -148,7 +185,7 @@ describe('volta e carrossel', () => {
     const s = rodar(m, 240, (m) => {
       if (vistos.at(-1) !== m.caminhoes[0].status) vistos.push(m.caminhoes[0].status)
     })
-    expect(vistos).toEqual(['a_caminho', 'no_patio', 'chamado', 'descarregando', 'retornando', 'liberado', 'a_caminho', 'no_patio', 'chamado', 'descarregando', 'retornando', 'concluido'])
+    expect(vistos).toEqual(['a_caminho', 'no_patio', 'em_triagem', 'triado', 'chamado', 'descarregando', 'retornando', 'liberado', 'a_caminho', 'no_patio', 'em_triagem', 'triado', 'chamado', 'descarregando', 'retornando', 'concluido'])
     expect(s.concluidos).toHaveLength(2) // duas viagens, duas cargas entregues
     expect(c.cotas.map((x) => x.status)).toEqual(['usada', 'usada'])
   })

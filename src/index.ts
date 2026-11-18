@@ -12,7 +12,6 @@ import { auth, garantirAdmin } from './routes/auth'
 import { motorista } from './routes/motorista'
 import { transportadora } from './routes/transportadora'
 import { prepararAoIniciar } from './seed'
-import { garantirPedidosDemo } from './services/pedidosDemo'
 import { garantirEntidadesTransportadoras } from './services/transportadoras'
 
 const app = express()
@@ -36,7 +35,6 @@ setIo(io)
 
 try {
   await garantirAdmin()
-  await garantirPedidosDemo()
   await garantirEntidadesTransportadoras()
   if (await prepararAoIniciar()) console.log('Dia simulado recomeçado às 08:00 (seed).')
 } catch (e) {

@@ -22,6 +22,13 @@ export function proximaHoraCheia(d: Date) {
 }
 
 const LETRAS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // sem 0/O/1/I para não confundir na guarita
+/** Código fixo do pedido (carga de um cliente num navio): o mesmo a cada dia simulado, para o cliente seguir usando. */
+export function codigoDoPedido(navio: string, empresa: string) {
+  let h = 2166136261 // FNV-1a
+  for (const ch of `${navio}|${empresa}`) h = Math.imul(h ^ ch.codePointAt(0)!, 16777619) >>> 0
+  return `PED-${Array.from({ length: 5 }, (_, i) => LETRAS[(h >>> (i * 6)) % LETRAS.length]).join('')}`
+}
+
 export const novoCodigo = () => Array.from({ length: 6 }, () => LETRAS[Math.floor(Math.random() * LETRAS.length)]).join('')
 
 const rad = (g: number) => (g * Math.PI) / 180

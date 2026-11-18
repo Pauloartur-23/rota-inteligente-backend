@@ -22,6 +22,8 @@ export type CaminhaoM = {
   horaSaidaReal: Date | null
   horaChegadaPatio: Date | null
   esperaPatioMin: number | null
+  /** Vaga de atendimento da triagem que ocupa (em_triagem) */
+  vagaTriagem: number | null
   /** Cota da viagem atual: a primeira `atribuida` (pela janela) ou, sem nenhuma, a última do dia. */
   cota: CotaM | null
   /** Todas as cotas do dia do caminhão, pela janela (carrossel: mais de uma). */
@@ -39,8 +41,8 @@ export type TerminalM = {
   motivoPausa: string | null
   pausaAte: Date | null
   capacidadeDescargaPorHora: number
-  /** Pátio de triagem do terminal: a cerca virtual (raioKm) e as vagas de espera ficam nele. */
-  triagem: Ponto & { raioKm: number }
+  /** Pátio de triagem do terminal: a cerca virtual (raioKm) e as vagas de atendimento (id null = sem triagem cadastrada). */
+  triagem: Ponto & { raioKm: number; id: number | null; vagas: EstadoVaga[] }
   /** Caminho da triagem até o terminal (quando o caminhão é chamado). */
   caminhoTriagem: LatLng[]
 }
@@ -51,6 +53,14 @@ export type Saida = {
 }
 
 const EM_VIAGEM = ['a_caminho', 'atrasado']
+
+export const ESTADOS_VAGA = ['disponivel', 'pausada', 'indisponivel'] as const
+export type EstadoVaga = (typeof ESTADOS_VAGA)[number]
+/** Estado de cada vaga de atendimento da triagem (o que não foi marcado está disponível). */
+export function lerVagas(json: string, n: number): EstadoVaga[] {
+  const lidas = JSON.parse(json) as EstadoVaga[]
+  return Array.from({ length: n }, (_, i) => (ESTADOS_VAGA.includes(lidas[i]) ? lidas[i] : 'disponivel'))
+}
 
 /** Ainda tem viagem marcada hoje (carrossel): volta para a origem para carregar; senão vai para a garagem. */
 const temProxima = (c: CaminhaoM) => c.cota?.status === 'atribuida'
@@ -189,12 +199,14 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
         }
       }
     }
-    // Pátio → berço: o primeiro a chegar é chamado quando um berço libera (terminal pausado não chama ninguém)
+    // Triagem → berço: quem a triagem liberou primeiro é chamado quando um berço libera (terminal pausado não chama ninguém).
+    // A triagem não faz nada sozinha: o caminhão entra na vaga quando o QR é lido e sai quando o operador libera
+    // (POST /triagens/:id/ler e /triagens/:id/liberar/:caminhaoId).
     if (t.status !== 'operando') continue
     let livres = BERCOS_DESCARGA - doTerminal.filter((c) => c.status === 'chamado' || c.status === 'descarregando').length
     const fila = doTerminal
-      .filter((c) => c.status === 'no_patio' && c.progressoRota >= 1)
-      .sort((a, b) => +(a.horaChegadaPatio ?? 0) - +(b.horaChegadaPatio ?? 0) || a.id - b.id)
+      .filter((c) => c.status === 'triado')
+      .sort((a, b) => +(a.statusDesde ?? 0) - +(b.statusDesde ?? 0) || a.id - b.id)
     for (const c of fila) {
       if (livres-- <= 0) break
       mudar(c, 'chamado', agora)
@@ -219,16 +231,18 @@ export function arrumarParados(m: Mundo) {
 
   const porChegada = (a: CaminhaoM, b: CaminhaoM) => +(a.horaChegadaPatio ?? 0) - +(b.horaChegadaPatio ?? 0) || a.id - b.id
   const porDesde = (a: CaminhaoM, b: CaminhaoM) => +(a.statusDesde ?? 0) - +(b.statusDesde ?? 0) || a.id - b.id
-  // Cada triagem tem a própria grade de vagas (terminais que dividem a triagem dividem as vagas)
+  // Cada triagem tem a própria grade (terminais que dividem a triagem dividem a grade): em atendimento, liberados, aguardando
+  const NA_TRIAGEM = ['em_triagem', 'triado', 'no_patio']
   const naTriagem = new Map<string, { base: Ponto; cams: CaminhaoM[] }>()
   for (const c of m.caminhoes) {
     const tri = m.terminais.get(c.terminalId)?.triagem
-    if (!tri || c.status !== 'no_patio' || c.progressoRota < 1) continue
+    if (!tri || !NA_TRIAGEM.includes(c.status) || c.progressoRota < 1) continue
     const k = `${tri.lat},${tri.lng}`
     if (!naTriagem.has(k)) naTriagem.set(k, { base: tri, cams: [] })
     naTriagem.get(k)!.cams.push(c)
   }
-  for (const { base, cams } of naTriagem.values()) cams.sort(porChegada).forEach((c, i) => colocar(c, vaga(base, i, 8, 35, 50)))
+  for (const { base, cams } of naTriagem.values())
+    cams.sort((a, b) => NA_TRIAGEM.indexOf(a.status) - NA_TRIAGEM.indexOf(b.status) || porChegada(a, b)).forEach((c, i) => colocar(c, vaga(base, i, 8, 35, 50)))
 
   for (const t of m.terminais.values()) {
     const doTerminal = m.caminhoes.filter((c) => c.terminalId === t.id)

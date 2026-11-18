@@ -2,6 +2,7 @@ import { MS_POR_MINUTO, PORTO } from '../config'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
 import { hojeAs, type LatLng } from '../util'
+import { lerVagas } from '../sim/motor'
 import { calcularRota, linhaBr280, provedorAtivo, triagemDo } from './routing'
 import { filaSemSistema } from './semSistema'
 
@@ -52,7 +53,17 @@ export async function estadoDoMapa() {
     msPorMinuto: MS_POR_MINUTO,
     provedor: provedorAtivo(),
     porto: PORTO,
-    triagens: triagens.map((t) => ({ id: t.id, nome: t.nome, endereco: t.endereco, lat: t.lat, lng: t.lng, raioKm: t.raioKm, vagasPatio: t.vagasPatio })),
+    triagens: triagens.map((t) => ({
+      id: t.id,
+      nome: t.nome,
+      endereco: t.endereco,
+      lat: t.lat,
+      lng: t.lng,
+      raioKm: t.raioKm,
+      vagasPatio: t.vagasPatio,
+      atendimentosSimultaneos: t.atendimentosSimultaneos,
+      vagas: lerVagas(t.estadoVagas, t.atendimentosSimultaneos),
+    })),
     br280: lngLat(linhaBr280()),
     terminais: terminais.map((t) => ({
       id: t.id,
@@ -89,6 +100,8 @@ export async function estadoDoMapa() {
         empresaId: c.empresaId,
         transportadoraId: c.transportadoraId,
         terminalId: c.terminalId,
+        triagemId: terminais.find((t) => t.id === c.terminalId)?.triagemId ?? null, // a triagem é a do terminal de destino
+        vagaTriagem: c.vagaTriagem,
         navioId: cota?.navioId ?? null,
         origemNome: c.origemNome,
         status: c.status,

@@ -223,6 +223,7 @@ porto.get('/porto/painel', terminalOuAdmin, async (_req, res) => {
       toneladasFeitas: n.participacoes.reduce((s, p) => s + p.toneladasJaNoArmazem, 0),
       pedidos: n.participacoes.map((p) => ({
         empresaId: p.empresaId,
+        codigo: p.codigo,
         empresa: p.empresa.nome,
         tipo: p.empresa.tipo,
         toneladasNoNavio: p.toneladasNoNavio,
