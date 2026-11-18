@@ -1,7 +1,7 @@
 import { TOMTOM_API_KEY } from '../config'
 import { buscarJson } from '../util'
 
-// shortcut: nada aqui foi testado com chave real (o projeto ainda não tem TOMTOM_API_KEY); conferir ao configurar.
+// Testado com chave real em 18/11/2026 (incidentes e tiles de fluxo).
 
 /** BR-101 / BR-280 / SC-415 entre Joinville e São Francisco do Sul (lng/lat mín., lng/lat máx.) */
 const BBOX = [-49.1, -26.6, -48.5, -26.1]
@@ -14,6 +14,21 @@ type IncidenteTomTom = {
   properties: { events?: { description?: string }[]; delay?: number; roadNumbers?: string[] }
 }
 
+/** Termos de Portugal (a TomTom só fala pt-PT) no jeito daqui; o que não estiver aqui fica como veio. */
+const PT_BR: Record<string, string> = {
+  'Encerrado/a': 'Via fechada',
+  'Trabalhos na estrada': 'Obras na pista',
+  'Trânsito parado': 'Trânsito parado',
+  'Trânsito em fila': 'Congestionamento',
+  'Fila': 'Congestionamento',
+  'Trânsito lento': 'Trânsito lento',
+  'Acidente': 'Acidente',
+  'Estrada encerrada': 'Via fechada',
+  'Faixa encerrada': 'Faixa interditada',
+  'Faixas encerradas': 'Faixas interditadas',
+}
+export const emPortugues = (d: string) => PT_BR[d] ?? d
+
 /** Incidentes de trânsito da TomTom na região do porto, com cache de 5 min. Sem chave: lista vazia. */
 export async function incidentes(): Promise<Incidente[]> {
   if (!TOMTOM_API_KEY) return []
@@ -21,7 +36,8 @@ export async function incidentes(): Promise<Incidente[]> {
   const campos = '{incidents{geometry{type,coordinates},properties{events{description},delay,roadNumbers}}}'
   const url =
     `https://api.tomtom.com/traffic/services/5/incidentDetails?key=${encodeURIComponent(TOMTOM_API_KEY)}` +
-    `&bbox=${BBOX.join(',')}&fields=${encodeURIComponent(campos)}&language=pt-BR&timeValidityFilter=present`
+    // a TomTom não aceita pt-BR nos incidentes ("Unsupported language parameter value"); pt-PT é o português que ela tem
+    `&bbox=${BBOX.join(',')}&fields=${encodeURIComponent(campos)}&language=pt-PT&timeValidityFilter=present`
   try {
     const j = (await buscarJson(url)) as { incidents?: IncidenteTomTom[] }
     const dados = (j.incidents ?? []).map((i) => {
@@ -29,7 +45,7 @@ export async function incidentes(): Promise<Incidente[]> {
       return {
         lng: c[0],
         lat: c[1],
-        descricao: i.properties.events?.[0]?.description ?? 'Incidente',
+        descricao: emPortugues(i.properties.events?.[0]?.description ?? 'Incidente'),
         atrasoMin: Math.round((i.properties.delay ?? 0) / 60),
         via: (i.properties.roadNumbers ?? []).join(', '),
       }
