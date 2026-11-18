@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { RAIO_CERCA_KM, ROTAS_PROVEDOR, TOMTOM_API_KEY } from '../config'
+import { LIMITE_ECONOMICO, LIMITE_TOMTOM, RAIO_CERCA_KM, ROTAS_PROVEDOR, TOMTOM_API_KEY } from '../config'
 import { TERMINAL_SEED, TRIAGEM_SEED } from '../dados-seed'
 import { prisma } from '../db'
-import { acumulado, addMin, buscarJson, distanciaALinhaKm, distKm, type LatLng, type Ponto, pt, simplificarIdx } from '../util'
+import { acumulado, addMin, buscarJson, distanciaALinhaKm, distKm, type LatLng, MIN, type Ponto, pt, simplificarIdx } from '../util'
 
 export type Provedor = 'tomtom' | 'osrm' | 'demo'
 export type Cor = 'verde' | 'amarelo' | 'vermelho'
@@ -153,6 +153,109 @@ const OsrmAdapter: Adaptador = {
   },
 }
 
+// ---------- TomTom (rota de caminhão com o trânsito previsto para o horário da chegada) ----------
+// shortcut: testado só com respostas no formato da documentação (sem chave real no projeto); conferir ao configurar.
+
+/** Caminhão padrão do seed (Caminhao.pesoKg/comprimentoM): bitrem carregado de 57 t e 19,8 m. */
+const CAMINHAO = { pesoKg: 57000, comprimentoM: 19.8 }
+
+/** Horário de São Paulo com fuso explícito, como a TomTom pede (2026-11-18T10:00:00-03:00). */
+const horaSP = (d: Date) => `${d.toLocaleString('sv-SE', { timeZone: 'America/Sao_Paulo' }).replace(' ', 'T')}-03:00`
+
+/** URL do calculateRoute. `arriveAt` só vai quando a chegada é futura (a TomTom recusa horário passado). */
+export function urlTomTom(origem: Ponto, destino: Ponto, chegada: Date, chave: string, agora = new Date()) {
+  const p = new URLSearchParams({
+    key: chave,
+    travelMode: 'truck',
+    vehicleCommercial: 'true',
+    vehicleWeight: String(CAMINHAO.pesoKg),
+    vehicleLength: String(CAMINHAO.comprimentoM),
+    traffic: 'true',
+    routeType: 'fastest',
+    computeTravelTimeFor: 'all',
+    sectionType: 'traffic',
+  })
+  if (+chegada > +agora + 5 * MIN) p.set('arriveAt', horaSP(chegada))
+  return `https://api.tomtom.com/routing/1/calculateRoute/${origem.lat},${origem.lng}:${destino.lat},${destino.lng}/json?${p}`
+}
+
+type RespostaTomTom = {
+  routes?: {
+    summary: { lengthInMeters: number; travelTimeInSeconds: number; trafficDelayInSeconds: number; noTrafficTravelTimeInSeconds?: number }
+    legs: { points: { latitude: number; longitude: number }[] }[]
+    sections?: { sectionType: string; startPointIndex: number; endPointIndex: number; magnitudeOfDelay?: number; simpleCategory?: string }[]
+  }[]
+}
+
+/** Converte a resposta da TomTom: polyline simplificada (2 m) e as seções de trânsito remapeadas para ela, coloridas. */
+export function lerRespostaTomTom(j: RespostaTomTom, chegada: Date, br280: LatLng[] = []): RotaCalculada {
+  const rota = j.routes?.[0]
+  if (!rota) throw new Error('TomTom não devolveu rota')
+  const s = rota.summary
+  const pts = rota.legs.flatMap((l) => l.points.map((p): LatLng => [p.latitude, p.longitude]))
+  const idx = simplificarIdx(pts, 0.002)
+  // índice original → simplificado: o início recua para o vértice mantido anterior, o fim avança para o seguinte
+  const antes = (i: number) => {
+    let k = 0
+    while (k + 1 < idx.length && idx[k + 1] <= i) k++
+    return k
+  }
+  const depois = (i: number) => {
+    const k = idx.findIndex((x) => x >= i)
+    return k < 0 ? idx.length - 1 : k
+  }
+  const trechos: Trecho[] = []
+  const onde = new Set<string>()
+  for (const sec of rota.sections ?? []) {
+    if (sec.sectionType !== 'TRAFFIC') continue
+    const i0 = antes(sec.startPointIndex)
+    const i1 = Math.max(i0 + 1, depois(sec.endPointIndex))
+    const forte = (sec.magnitudeOfDelay ?? 0) >= 3 || sec.simpleCategory === 'JAM' || sec.simpleCategory === 'ROAD_CLOSURE'
+    trechos.push({ i0, i1: Math.min(i1, idx.length - 1), cor: forte ? 'vermelho' : 'amarelo' })
+    const meio = pts[Math.round((sec.startPointIndex + sec.endPointIndex) / 2)]
+    onde.add(meio && br280.length > 1 && distanciaALinhaKm(meio, br280) < 0.3 ? 'BR-280' : 'no caminho')
+  }
+  const com = s.travelTimeInSeconds / 60
+  const sem = (s.noTrafficTravelTimeInSeconds ?? s.travelTimeInSeconds - s.trafficDelayInSeconds) / 60
+  return {
+    provedor: 'tomtom',
+    semTransito: false,
+    distanciaKm: s.lengthInMeters / 1000,
+    tempoSemTransitoMin: sem,
+    tempoComTransitoMin: com,
+    atrasoTransitoMin: s.trafficDelayInSeconds / 60,
+    partidaCalculada: addMin(chegada, -com),
+    chegadaPrevista: chegada,
+    polyline: idx.map((i) => pts[i]),
+    trechos,
+    ondeAtraso: [...onde],
+  }
+}
+
+async function usoHoje(provedor: Provedor) {
+  const u = await prisma.usoApi.findUnique({ where: { data_provedor: { data: new Date().toISOString().slice(0, 10), provedor } } })
+  return u?.requisicoes ?? 0
+}
+
+// Cache por (origem, destino, faixa de 15 min da chegada): 10 min de validade; no modo econômico, 30 min
+const cacheTomTom = new Map<string, { em: number; r: RotaCalculada }>()
+
+const TomTomAdapter: Adaptador = {
+  nome: 'tomtom',
+  async calcular(origem, destino, chegada) {
+    const uso = await usoHoje('tomtom')
+    if (uso >= LIMITE_TOMTOM) throw new Error(`cota diária quase no fim (${uso} rotas hoje): usando o OSRM`)
+    const k = `${chave(origem, destino)}@${Math.floor(+chegada / (15 * MIN))}`
+    const validade = (uso >= LIMITE_ECONOMICO ? 30 : 10) * MIN
+    const guardada = cacheTomTom.get(k)
+    if (guardada && Date.now() - guardada.em < validade) return { ...guardada.r, partidaCalculada: addMin(chegada, -guardada.r.tempoComTransitoMin), chegadaPrevista: chegada }
+    const r = lerRespostaTomTom((await buscarJson(urlTomTom(origem, destino, chegada, TOMTOM_API_KEY), 15_000)) as RespostaTomTom, chegada, linhaBr280())
+    await contarUso('tomtom')
+    cacheTomTom.set(k, { em: Date.now(), r })
+    return r
+  },
+}
+
 // ---------- Demo (rotas salvas + trânsito simulado, funciona sem internet) ----------
 
 /** Trânsito simulado do prompt: +20 min na BR-280 das 17h às 19h e +10 min em Araquari das 7h às 9h. */
@@ -216,13 +319,15 @@ const DemoAdapter: Adaptador = {
 
 // ---------- Escolha do provedor ----------
 
-let ultimo: Provedor = ROTAS_PROVEDOR === 'demo' ? 'demo' : 'osrm'
+let ultimo: Provedor = ROTAS_PROVEDOR === 'demo' ? 'demo' : TOMTOM_API_KEY ? 'tomtom' : 'osrm'
 export const provedorAtivo = () => ({ provedor: ultimo, semTransito: ultimo === 'osrm', tomtom: !!TOMTOM_API_KEY })
 
-/** Rota para chegar ao destino às `chegada`. Ordem: OSRM ao vivo → rotas demo (reserva sem internet). */
+/**
+ * Rota para chegar ao destino às `chegada`. Ordem: TomTom (com TOMTOM_API_KEY: caminhão e trânsito previsto) →
+ * OSRM ao vivo (sem trânsito) → rotas demo (reserva sem internet). ROTAS_PROVEDOR=demo força só a demo.
+ */
 export async function calcularRota(origem: Ponto, destino: Ponto, chegada: Date): Promise<RotaCalculada> {
-  // shortcut: TomTomAdapter (trânsito real) ainda não existe; entra aqui na frente do OSRM quando houver TOMTOM_API_KEY.
-  const ordem = ROTAS_PROVEDOR === 'demo' ? [DemoAdapter] : [OsrmAdapter, DemoAdapter]
+  const ordem = ROTAS_PROVEDOR === 'demo' ? [DemoAdapter] : [...(TOMTOM_API_KEY ? [TomTomAdapter] : []), OsrmAdapter, DemoAdapter]
   let erro: unknown
   for (const a of ordem) {
     try {

@@ -27,6 +27,10 @@ O relógio simulado começa andando quando o servidor sobe (2 s reais = 1 min si
 - Locais e rotas: `GET /api/locais`, `PUT /api/locais/:tipo/:id` (admin), `POST /api/rotas/trajeto { lat, lng, terminalId }` (origem → triagem → terminal) e `GET /api/geocode?q=`
 - Cliente: `GET /api/pedidos/:codigo` (aberto, como código de rastreio): o pedido (carga do cliente num navio) e as viagens dos caminhões dele. O código (`PED-XXXXX`) aparece em Porto > Pedidos e navios
 - `GET /api/transito/incidentes` e `GET /api/transito/tiles/:z/:x/:y`: TomTom, só com `TOMTOM_API_KEY`
+
+### Rotas (src/services/routing.ts)
+Ordem dos provedores: **TomTom** (só com `TOMTOM_API_KEY`: rota de caminhão de 57 t e 19,8 m, trânsito previsto para o horário da chegada e trechos coloridos pela gravidade) → **OSRM** público (sem trânsito) → **Demo** (rotas salvas + trânsito simulado, sem internet). Se um falha, o próximo assume. `ROTAS_PROVEDOR=demo` força só a Demo.
+Cota gratuita da TomTom: a partir de 2.200 rotas no dia o cache vale 30 min (modo econômico) em vez de 10; a partir de 2.450 o sistema passa para o OSRM.
 - Socket.IO: `state:update` (a cada minuto simulado) e `alerta`
 
 ### Login e cadastro
