@@ -111,6 +111,11 @@ A branch `feat/login-registro` (login, pedido de cadastro, aprovação pelo port
 ### Velocidade
 O relógio simulado anda **1 minuto a cada 2 s reais** (`MS_POR_MINUTO` em `config.ts`). Antes era 1 s. O dia de 08:00 às 18:00 leva cerca de 20 min. O dia também recomeça assim que nenhum caminhão tem mais o que fazer (depois das 09:00), então o mapa nunca fica parado.
 
+### Filas no mapa e vista inclinada
+- Os mapas começam inclinados (45°, `INCLINACAO` em `MapaBase.vue`), e a vista "Região" e o "Enquadrar filtrados" mantêm essa inclinação.
+- `movimento.ts`: cada caminhão fica **na posição real** e, quando há vizinhos colados, **encolhe**: escala = distância na tela até o mais próximo ÷ comprimento do caminhão nesse zoom, entre 0,35 e 1. Antes eles eram empurrados para trás em fila, o que parecia que estavam atrasados.
+- Parados na garagem sem viagem (`na_fila_empresa`, `concluido`) não aparecem no mapa, só na lista (`FORA_DO_MAPA` em `caminhao3d.ts`).
+
 ### Modelo do porto e Minha conta
 - `public/models/porto-low-poly.glb`: aparece no ponto do porto e em cada terminal, com uns 500 m de largura e no mínimo cerca de 60 px de longe (`camadasDosLocais` em `marcadores.ts`). Os rótulos ficam ao lado. `LUZES` foi exportado de `marcadores.ts` para a página Locais.
 - **/conta**: cabeçalho com iniciais, perfil e organização; atalhos por perfil; "Meus dados" (nome editável, email só pelo porto); "Segurança" (trocar senha); Sair.
