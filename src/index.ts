@@ -12,6 +12,7 @@ import { auth, garantirAdmin } from './routes/auth'
 import { motorista } from './routes/motorista'
 import { pedidos } from './routes/pedidos'
 import { transportadora } from './routes/transportadora'
+import { garantirContasDeTeste } from './contas-teste'
 import { prepararAoIniciar } from './seed'
 import { garantirEntidadesTransportadoras } from './services/transportadoras'
 
@@ -39,6 +40,7 @@ try {
   await garantirAdmin()
   await garantirEntidadesTransportadoras()
   if (await prepararAoIniciar()) console.log('Dia simulado recomeçado às 08:00 (seed).')
+  await garantirContasDeTeste() // só com TESTE_SENHA no .env
 } catch (e) {
   console.error('Banco não está pronto. Rode "npm run seed" na raiz do projeto.\n', e)
   process.exit(1)
