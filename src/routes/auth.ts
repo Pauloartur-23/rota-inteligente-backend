@@ -37,7 +37,7 @@ const comuns = z.object({
   lng: z.coerce.number({ error: 'Marque a localização no mapa' }).min(-180).max(180),
 })
 
-type Usuario = { id: number; nome: string; email: string; perfil: string; organizacaoId: number | null }
+type Usuario = { id: number; nome: string; email: string; perfil: string; organizacaoId: number | null; foto?: string | null; dados?: string }
 declare module 'express-serve-static-core' {
   interface Request {
     usuario?: Usuario
@@ -112,6 +112,8 @@ const publico = (u: Usuario & { organizacao?: { id: number; nome: string; tipo: 
   email: u.email,
   perfil: u.perfil,
   organizacao: u.organizacao ? { id: u.organizacao.id, nome: u.organizacao.nome, tipo: u.organizacao.tipo } : null,
+  foto: u.foto ?? null,
+  info: ((JSON.parse(u.dados || '{}') as { perfil?: Record<string, string> }).perfil ?? {}) as { telefone?: string; cargo?: string; cidade?: string; sobre?: string },
 })
 
 // Pedido de cadastro de uma entidade (fica pendente até o porto aprovar)
@@ -145,8 +147,27 @@ auth.post('/auth/sair', exige(), async (req, res) => {
 
 // Minha conta: trocar o nome e a senha (página de perfil)
 auth.patch('/auth/eu', exige(), async (req, res) => {
-  const { nome } = z.object({ nome: texto() }).parse(req.body)
-  const u = await prisma.usuario.update({ where: { id: req.usuario!.id }, data: { nome }, include: { organizacao: true } })
+  const opc = (max: number) => z.string().trim().max(max).optional()
+  const b = z
+    .object({
+      nome: texto().optional(),
+      telefone: opc(30),
+      cargo: opc(80),
+      cidade: opc(120),
+      sobre: opc(500),
+      // foto já reduzida no navegador (256 px); null tira a foto
+      foto: z.string().max(400_000).regex(/^data:image\/(png|jpeg|webp);base64,/, 'Foto inválida').nullable().optional(),
+    })
+    .parse(req.body)
+  const atual = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id } })
+  const dados = JSON.parse(atual.dados || '{}') as { perfil?: Record<string, string> }
+  const info = { ...dados.perfil }
+  for (const k of ['telefone', 'cargo', 'cidade', 'sobre'] as const) if (b[k] !== undefined) info[k] = b[k]!
+  const u = await prisma.usuario.update({
+    where: { id: atual.id },
+    data: { ...(b.nome ? { nome: b.nome } : {}), ...(b.foto !== undefined ? { foto: b.foto } : {}), dados: JSON.stringify({ ...dados, perfil: info }) },
+    include: { organizacao: true },
+  })
   res.json(publico(u))
 })
 

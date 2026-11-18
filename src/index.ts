@@ -15,7 +15,7 @@ import { prepararAoIniciar } from './seed'
 import { garantirEntidadesTransportadoras } from './services/transportadoras'
 
 const app = express()
-app.use(express.json())
+app.use(express.json({ limit: '1mb' })) // a foto de perfil vem em base64
 app.use('/api', auth)
 app.use('/api', transportadora)
 app.use('/api', motorista)

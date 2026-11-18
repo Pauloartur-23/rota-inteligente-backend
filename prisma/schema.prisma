@@ -235,6 +235,7 @@ model Usuario {
   id            Int          @id @default(autoincrement())
   email         String       @unique
   nome          String
+  foto          String? // foto de perfil (data URL pequena, até ~300 KB)
   senhaHash     String
   perfil        String
   dados         String       @default("{}") // JSON (ex.: CNH do motorista)
