@@ -22,6 +22,17 @@ model Terminal {
   caminhoes                 Caminhao[]
 }
 
+// Pátio de triagem: recebe os caminhões na cerca virtual e libera para o terminal
+model Triagem {
+  id                      Int        @id @default(autoincrement())
+  nome                    String
+  lat                     Float
+  lng                     Float
+  raioKm                  Float      @default(2) // cerca virtual
+  atendimentosSimultaneos Int        @default(2) // caminhões atendidos ao mesmo tempo (vem do cadastro da triagem)
+  caminhoes               Caminhao[]
+}
+
 model Navio {
   id                Int            @id @default(autoincrement())
   nome              String
@@ -69,6 +80,8 @@ model Caminhao {
   empresa             Empresa   @relation(fields: [empresaId], references: [id])
   terminalId          Int // terminal de destino
   terminal            Terminal  @relation(fields: [terminalId], references: [id])
+  triagemId           Int? // pátio de triagem onde o caminhão é recebido
+  triagem             Triagem?  @relation(fields: [triagemId], references: [id])
   origemNome          String
   origemLat           Float
   origemLng           Float
@@ -77,7 +90,7 @@ model Caminhao {
   pesoKg              Int       @default(57000)
   comprimentoM        Float     @default(19.8)
   ordemFila           Int
-  status              String    @default("na_fila_empresa")
+  status              String    @default("na_fila_empresa") // ... no_patio (fila da triagem) | em_triagem | triado | chamado ...
   statusDesde         DateTime?
   posLat              Float
   posLng              Float

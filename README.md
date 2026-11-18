@@ -20,8 +20,9 @@ O relógio simulado começa andando quando o servidor sobe (1 s real = 1 min sim
 - `npm run gerar-rotas-demo`: recalcula `data/rotas-demo.json` pelo OSRM (precisa de internet); essas rotas são a reserva offline
 
 ## API
-- `GET /api/mapa/estado`: terminais, navios, empresas, caminhões, rotas e comparação "sem sistema"
+- `GET /api/mapa/estado`: terminais, triagens, navios, empresas, caminhões, rotas e comparação "sem sistema"
 - `POST /api/terminais/:id/pausar { motivo }` e `POST /api/terminais/:id/retomar`
+- `POST /api/triagens/:id/liberar/:caminhaoId`: a triagem libera o caminhão em atendimento para o terminal (o próximo da fila ocupa a vaga)
 - `GET /api/transito/incidentes` e `GET /api/transito/tiles/:z/:x/:y`: TomTom, só com `TOMTOM_API_KEY`
 - Socket.IO: `state:update` (a cada minuto simulado) e `alerta`
 

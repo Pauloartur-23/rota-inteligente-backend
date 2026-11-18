@@ -1,5 +1,5 @@
 // Motor da simulação: um passo = 1 minuto simulado. Puro (sem banco), para testar e para avançar vários minutos de uma vez.
-import { BERCOS_DESCARGA, MIN_CHAMADO_ATE_DESCARGA, PATIO, RAIO_CERCA_KM, TOLERANCIA_MIN } from '../config'
+import { ATENDIMENTOS_TRIAGEM_PADRAO, BERCOS_DESCARGA, MIN_CHAMADO_ATE_DESCARGA, PATIO, RAIO_CERCA_KM, TOLERANCIA_MIN, TRIAGEM_AUTO_MIN } from '../config'
 import { acumulado, addMin, diffMin, distKm, hhmm, type LatLng, type Ponto, pontoNaRota, pt, rumo } from '../util'
 
 export type RotaM = { poly: LatLng[]; acc: number[]; duracaoMin: number }
@@ -9,6 +9,7 @@ export type CaminhaoM = {
   placa: string
   empresaId: number
   terminalId: number
+  triagemId: number | null
   ordemFila: number
   capacidadeToneladas: number
   origemLat: number
@@ -35,13 +36,17 @@ export type TerminalM = {
   pausaAte: Date | null
   capacidadeDescargaPorHora: number
 }
-export type Mundo = { terminais: Map<number, TerminalM>; caminhoes: CaminhaoM[]; patioTerminal: LatLng[] }
+export type TriagemM = { id: number; nome: string; lat: number; lng: number; raioKm: number; atendimentosSimultaneos: number }
+export type Mundo = { terminais: Map<number, TerminalM>; triagens: Map<number, TriagemM>; caminhoes: CaminhaoM[]; patioTerminal: LatLng[] }
 export type Saida = {
   eventos: { tipo: string; descricao: string; refs: Record<string, unknown> }[]
   concluidos: { navioId: number; empresaId: number; toneladas: number }[]
 }
 
 const EM_VIAGEM = ['a_caminho', 'atrasado']
+/** Caminhão sem triagem cadastrada (banco antigo) cai no pátio padrão do Rocio Grande. */
+const TRIAGEM_PADRAO: TriagemM = { id: 0, ...PATIO, raioKm: RAIO_CERCA_KM, atendimentosSimultaneos: ATENDIMENTOS_TRIAGEM_PADRAO }
+export const triagemDe = (m: Mundo, c: CaminhaoM) => (c.triagemId !== null && m.triagens.get(c.triagemId)) || TRIAGEM_PADRAO
 const NA_ORIGEM = ['na_fila_empresa', 'liberado']
 
 /**
@@ -78,6 +83,10 @@ const accDe = (poly: LatLng[]) => {
   return accPatioTerminal.acc
 }
 
+const porChegada = (a: CaminhaoM, b: CaminhaoM) => +(a.horaChegadaPatio ?? 0) - +(b.horaChegadaPatio ?? 0) || a.id - b.id
+const porDesde = (a: CaminhaoM, b: CaminhaoM) => +(a.statusDesde ?? 0) - +(b.statusDesde ?? 0) || a.id - b.id
+const NA_TRIAGEM = ['em_triagem', 'triado', 'no_patio'] // ordem das vagas no pátio: atendimento, liberados, fila
+
 export function passo(m: Mundo, agora: Date, s: Saida) {
   for (const t of m.terminais.values()) {
     if (t.status === 'pausado' && t.pausaAte && agora >= t.pausaAte) {
@@ -99,8 +108,9 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
       const { pos } = pontoNaRota(c.rota.poly, c.rota.acc, c.progressoRota)
       colocar(c, pos)
     }
-    if (EM_VIAGEM.includes(c.status) && distKm({ lat: c.posLat, lng: c.posLng }, PATIO) <= RAIO_CERCA_KM) {
-      mudar(c, 'no_patio', agora) // cerca virtual de 2 km
+    const tr = triagemDe(m, c)
+    if (EM_VIAGEM.includes(c.status) && distKm({ lat: c.posLat, lng: c.posLng }, tr) <= tr.raioKm) {
+      mudar(c, 'no_patio', agora) // cerca virtual da triagem: entra na fila dela
       c.horaChegadaPatio = agora
     }
     if (c.status === 'a_caminho' && c.cota && c.rota) {
@@ -111,6 +121,17 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
       mudar(c, 'perdeu_vaga', agora)
       c.cota.status = 'expirada'
       s.eventos.push({ tipo: 'perdeu_vaga', descricao: `${c.placa} perdeu a vaga da janela das ${hhmm(c.cota.janelaInicio)}.`, refs: { caminhaoId: c.id } })
+    }
+  }
+
+  // Triagem: atende até N ao mesmo tempo, na ordem de chegada; o operador libera (ou a simulação, após TRIAGEM_AUTO_MIN)
+  for (const tr of new Set(m.caminhoes.map((c) => triagemDe(m, c)))) {
+    const daTriagem = m.caminhoes.filter((c) => triagemDe(m, c) === tr)
+    for (const c of daTriagem) if (c.status === 'em_triagem' && c.statusDesde && diffMin(agora, c.statusDesde) >= TRIAGEM_AUTO_MIN) mudar(c, 'triado', agora)
+    let livres = tr.atendimentosSimultaneos - daTriagem.filter((c) => c.status === 'em_triagem').length
+    for (const c of daTriagem.filter((c) => c.status === 'no_patio' && c.progressoRota >= 1).sort(porChegada)) {
+      if (livres-- <= 0) break
+      mudar(c, 'em_triagem', agora)
     }
   }
 
@@ -133,12 +154,10 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
         }
       }
     }
-    // Pátio → berço: o primeiro a chegar é chamado quando um berço libera (terminal pausado não chama ninguém)
+    // Triagem → berço: quem a triagem liberou primeiro é chamado quando um berço libera (terminal pausado não chama ninguém)
     if (t.status !== 'operando') continue
     let livres = BERCOS_DESCARGA - doTerminal.filter((c) => c.status === 'chamado' || c.status === 'descarregando').length
-    const fila = doTerminal
-      .filter((c) => c.status === 'no_patio' && c.progressoRota >= 1)
-      .sort((a, b) => +(a.horaChegadaPatio ?? 0) - +(b.horaChegadaPatio ?? 0) || a.id - b.id)
+    const fila = doTerminal.filter((c) => c.status === 'triado').sort(porDesde)
     for (const c of fila) {
       if (livres-- <= 0) break
       mudar(c, 'chamado', agora)
@@ -149,13 +168,16 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
   arrumarParados(m)
 }
 
-/** Quem está parado ocupa uma vaga: pátio da empresa, pátio de triagem, berço de descarga ou saída do terminal. */
+/** Quem está parado ocupa uma vaga: pátio da empresa, pátio da sua triagem, berço de descarga ou saída do terminal. */
 export function arrumarParados(m: Mundo) {
   for (const c of m.caminhoes) if (NA_ORIGEM.includes(c.status)) colocar(c, vaga({ lat: c.origemLat, lng: c.origemLng }, c.ordemFila - 1, 6, 45, 60))
 
-  const porChegada = (a: CaminhaoM, b: CaminhaoM) => +(a.horaChegadaPatio ?? 0) - +(b.horaChegadaPatio ?? 0) || a.id - b.id
-  const porDesde = (a: CaminhaoM, b: CaminhaoM) => +(a.statusDesde ?? 0) - +(b.statusDesde ?? 0) || a.id - b.id
-  m.caminhoes.filter((c) => c.status === 'no_patio' && c.progressoRota >= 1).sort(porChegada).forEach((c, i) => colocar(c, vaga(PATIO, i, 8, 35, 50)))
+  for (const tr of new Set(m.caminhoes.map((c) => triagemDe(m, c)))) {
+    m.caminhoes
+      .filter((c) => triagemDe(m, c) === tr && NA_TRIAGEM.includes(c.status) && c.progressoRota >= 1)
+      .sort((a, b) => NA_TRIAGEM.indexOf(a.status) - NA_TRIAGEM.indexOf(b.status) || porChegada(a, b))
+      .forEach((c, i) => colocar(c, vaga(tr, i, 8, 35, 50)))
+  }
 
   for (const t of m.terminais.values()) {
     const doTerminal = m.caminhoes.filter((c) => c.terminalId === t.id)

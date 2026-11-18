@@ -1,9 +1,13 @@
 import { type Request, type Response, Router } from 'express'
 import { z } from 'zod'
+import { prisma } from '../db'
+import { registrar } from '../eventos'
 import { emitirEstado, emSerie } from '../loop'
+import { relogio } from '../relogio'
 import { estadoDoMapa } from '../services/mapa'
 import { pausarTerminal, retomarTerminal } from '../services/plano'
 import { incidentes, tileTransito } from '../services/transito'
+import { erroHttp } from '../util'
 
 // O relógio roda sozinho (1 s = 1 min) e o dia recomeça sozinho; os controles manuais saíram com a barra superior.
 export const api = Router()
@@ -31,6 +35,20 @@ api.post(
   }),
 )
 api.post('/terminais/:id/retomar', acao(async (_corpo, req) => retomarTerminal(idDe(req))))
+
+// Triagem: o operador libera o caminhão atendido; a vaga é preenchida pelo próximo da fila no tique seguinte
+api.post(
+  '/triagens/:id/liberar/:caminhaoId',
+  acao(async (_corpo, req) => {
+    const triagemId = idDe(req)
+    const caminhaoId = z.coerce.number().int().positive().parse(req.params.caminhaoId)
+    const c = await prisma.caminhao.findUnique({ where: { id: caminhaoId } })
+    if (!c || c.triagemId !== triagemId) throw erroHttp(404, 'Este caminhão não está nesta triagem')
+    if (c.status !== 'em_triagem') throw erroHttp(409, `${c.placa} não está em atendimento`)
+    await prisma.caminhao.update({ where: { id: c.id }, data: { status: 'triado', statusDesde: relogio.agora() } })
+    await registrar('triagem_liberou', `${c.placa} liberado pela triagem para o terminal.`, { caminhaoId: c.id, triagemId })
+  }),
+)
 
 // Trânsito
 api.get('/transito/incidentes', async (_req, res) => {

@@ -70,6 +70,7 @@ export async function replanejar(terminalId: number, motivo: string | null) {
       .map((c) => ({
         id: c.id,
         viagemMin: async (chegada: Date) => {
+          // shortcut: toda rota termina no pátio do Rocio Grande; com várias triagens, usar a triagem do caminhão como destino
           const r = await calcularRota({ lat: c.caminhao!.origemLat, lng: c.caminhao!.origemLng }, PATIO, chegada)
           rotas.set(c.id, r) // a última chamada é a da janela escolhida
           return r.tempoComTransitoMin

@@ -4,7 +4,7 @@ import { emitir, registrar, sujo } from './eventos'
 import { relogio } from './relogio'
 import { seed } from './seed'
 import { caminhoPatioTerminal } from './services/routing'
-import { type CaminhaoM, type Mundo, passo, type RotaM, type Saida, type TerminalM } from './sim/motor'
+import { type CaminhaoM, type Mundo, passo, type RotaM, type Saida, type TerminalM, type TriagemM } from './sim/motor'
 import { acumulado, addMin, diffMin, type LatLng } from './util'
 
 const FIM_DO_DIA_H = 18
@@ -35,8 +35,9 @@ function lerRota(r: { id: number; calculadaEm: Date; polyline: string; tempoComT
 }
 
 export async function carregarMundo(): Promise<Mundo> {
-  const [terminais, caminhoes] = await Promise.all([
+  const [terminais, triagens, caminhoes] = await Promise.all([
     prisma.terminal.findMany(),
+    prisma.triagem.findMany(),
     prisma.caminhao.findMany({
       include: { rota: true, cotas: { where: { status: { in: ['atribuida', 'usada'] } }, orderBy: { id: 'desc' }, take: 1 } },
       orderBy: { id: 'asc' },
@@ -49,6 +50,7 @@ export async function carregarMundo(): Promise<Mundo> {
         { id: t.id, nome: t.nome, lat: t.lat, lng: t.lng, status: t.status, motivoPausa: t.motivoPausa, pausaAte: t.pausaAte, capacidadeDescargaPorHora: t.capacidadeDescargaPorHora },
       ]),
     ),
+    triagens: new Map(triagens.map((t): [number, TriagemM] => [t.id, t])),
     caminhoes: caminhoes.map(({ rota, cotas, ...c }): CaminhaoM => ({
       ...c,
       cota: cotas[0]

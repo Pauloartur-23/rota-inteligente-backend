@@ -1,3 +1,4 @@
+import { PATIO } from './config'
 import { CAMINHOES_POR_EMPRESA, EMPRESAS_SEED, NAVIOS_SEED, TERMINAL_SEED } from './dados-seed'
 import { prisma } from './db'
 import { relogio } from './relogio'
@@ -24,6 +25,7 @@ export async function seed() {
     prisma.rota.deleteMany(),
     prisma.evento.deleteMany(),
     prisma.caminhao.deleteMany(),
+    prisma.triagem.deleteMany(),
     prisma.participacao.deleteMany(),
     prisma.navio.deleteMany(),
     prisma.empresa.deleteMany(),
@@ -32,6 +34,8 @@ export async function seed() {
   relogio.reset()
 
   const terminal = await prisma.terminal.create({ data: TERMINAL_SEED })
+  // shortcut: uma triagem só (o pátio do Rocio Grande, destino das rotas); a tela e o motor já aceitam várias
+  const triagem = await prisma.triagem.create({ data: { nome: PATIO.nome, lat: PATIO.lat, lng: PATIO.lng } })
   const empresas = new Map<string, { id: number; lat: number; lng: number; cidade: string }>()
   for (const e of EMPRESAS_SEED) {
     const r = await prisma.empresa.create({ data: { nome: e.nome, tipo: e.tipo, cidade: e.cidade.nome, lat: e.cidade.lat, lng: e.cidade.lng } })
@@ -73,6 +77,7 @@ export async function seed() {
           motorista: `${pega(NOMES)} ${pega(SOBRENOMES)}`,
           empresaId: emp.id,
           terminalId: terminal.id,
+          triagemId: triagem.id,
           origemNome: emp.cidade,
           origemLat: emp.lat,
           origemLng: emp.lng,
@@ -101,14 +106,15 @@ export async function seed() {
  */
 export async function prepararAoIniciar() {
   const hoje = relogio.agora().toDateString()
-  const [terminais, emAndamento, cota, semSaida] = await Promise.all([
+  const [terminais, triagens, emAndamento, cota, semSaida] = await Promise.all([
     prisma.terminal.count(),
+    prisma.triagem.count(),
     prisma.caminhao.count({ where: { status: { notIn: ['na_fila_empresa', 'liberado'] } } }),
     prisma.cota.findFirst({ orderBy: { id: 'asc' } }),
     // plano incompleto: o servidor parou no meio de um seed (cotas criadas, horários ainda não calculados)
     prisma.cota.count({ where: { caminhaoId: { not: null }, horaSaidaSugerida: null } }),
   ])
-  if (terminais && !emAndamento && !semSaida && cota?.janelaInicio.toDateString() === hoje) return false
+  if (terminais && triagens && !emAndamento && !semSaida && cota?.janelaInicio.toDateString() === hoje) return false
   await seed()
   return true
 }

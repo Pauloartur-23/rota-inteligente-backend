@@ -9,8 +9,9 @@ const lngLat = (p: LatLng[]) => p.map(([lat, lng]) => [lng, lat] as [number, num
 
 /** Tudo o que o mapa da operação precisa (linhas em [lng, lat], prontas para o deck.gl). */
 export async function estadoDoMapa() {
-  const [terminais, navios, empresas, caminhoes] = await Promise.all([
+  const [terminais, triagens, navios, empresas, caminhoes] = await Promise.all([
     prisma.terminal.findMany({ orderBy: { id: 'asc' } }),
+    prisma.triagem.findMany({ orderBy: { id: 'asc' } }),
     prisma.navio.findMany({ orderBy: { previsaoAtracacao: 'asc' }, include: { participacoes: { select: { empresaId: true } } } }),
     prisma.empresa.findMany({ orderBy: { nome: 'asc' } }),
     prisma.caminhao.findMany({
@@ -59,6 +60,7 @@ export async function estadoDoMapa() {
       capacidadeDescargaPorHora: t.capacidadeDescargaPorHora,
       vagasPatio: t.vagasPatio,
     })),
+    triagens,
     navios: navios.map((n) => ({
       id: n.id,
       nome: n.nome,
@@ -77,6 +79,7 @@ export async function estadoDoMapa() {
         placa: c.placa,
         empresaId: c.empresaId,
         terminalId: c.terminalId,
+        triagemId: c.triagemId,
         navioId: cota?.navioId ?? null,
         origemNome: c.origemNome,
         status: c.status,
