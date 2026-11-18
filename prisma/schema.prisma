@@ -28,6 +28,7 @@ model Terminal {
   caminhoes                 Caminhao[]
   cotasTransportadoras      CotaTransportadora[]
   pedidos                   Pedido[]
+  agendamentos              Agendamento[]
 }
 
 // Pátio de triagem: o caminhão entra na cerca (raioKm), espera numa vaga e é chamado ao terminal.
@@ -312,16 +313,17 @@ model Pedido {
 
 // Parte do pedido que vai num caminhão, com o motorista designado
 model Carga {
-  id          Int       @id @default(autoincrement())
-  pedidoId    Int
-  pedido      Pedido    @relation(fields: [pedidoId], references: [id], onDelete: Cascade)
-  placa       String
-  motoristaId Int?
-  motorista   Usuario?  @relation(fields: [motoristaId], references: [id], onDelete: SetNull)
-  toneladas   Float // por volta
-  voltas      Int       @default(1) // rodízio: quantas viagens este caminhão faz no pedido
-  data        DateTime? // dia e hora da primeira volta
-  criadoEm    DateTime  @default(now())
+  id           Int           @id @default(autoincrement())
+  pedidoId     Int
+  pedido       Pedido        @relation(fields: [pedidoId], references: [id], onDelete: Cascade)
+  placa        String
+  motoristaId  Int?
+  motorista    Usuario?      @relation(fields: [motoristaId], references: [id], onDelete: SetNull)
+  toneladas    Float // por volta
+  voltas       Int           @default(1) // rodízio: quantas viagens este caminhão faz no pedido
+  data         DateTime? // dia e hora da primeira volta
+  agendamentos Agendamento[]
+  criadoEm     DateTime      @default(now())
 }
 
 // Aviso que o motorista marca na estrada (trânsito, acidente, perigo). Some sozinho depois de 2 horas.
@@ -333,4 +335,29 @@ model AlertaVia {
   usuarioId  Int?
   caminhaoId Int?
   criadoEm   DateTime @default(now())
+}
+
+// Cada volta de um caminhão do pedido, já com placa e motorista: a rota calculada para o horário dela,
+// a janela de 1 h no terminal (que respeita a capacidade de descarga por hora), a saída e o código da guarita.
+model Agendamento {
+  id                Int      @id @default(autoincrement())
+  cargaId           Int
+  carga             Carga    @relation(fields: [cargaId], references: [id], onDelete: Cascade)
+  volta             Int // 1, 2, 3…
+  terminalId        Int
+  terminal          Terminal @relation(fields: [terminalId], references: [id], onDelete: Cascade)
+  janelaInicio      DateTime
+  janelaFim         DateTime
+  chegadaPrevista   DateTime // no pátio de triagem do terminal
+  saidaSugerida     DateTime
+  distanciaKm       Float
+  tempoMin          Float // com trânsito, quando o provedor tem
+  atrasoTransitoMin Float    @default(0)
+  provedor          String // tomtom | osrm | demo
+  polyline          String   @default("[]") // [lat, lng][]
+  codigoAcesso      String   @unique // código da guarita
+  criadoEm          DateTime @default(now())
+
+  @@unique([cargaId, volta])
+  @@index([terminalId, chegadaPrevista])
 }

@@ -3,6 +3,8 @@ import { type Request, Router } from 'express'
 import { z } from 'zod'
 import { enviarEmail } from '../auth/email'
 import { prisma } from '../db'
+import { diaDe, filaDoTerminal } from '../services/agenda'
+import { triagemDo } from '../services/routing'
 import { erro, exige, idDe, texto } from './auth'
 
 // Começo do pedido: o cliente cadastra com o código que já tem; o terminal valida e gera o PED-XXXXX,
@@ -24,7 +26,7 @@ const publico = (p: { terminal?: { nome: string } | null; transportadora?: { nom
   terminal: p.terminal?.nome ?? null,
   transportadora: p.transportadora?.nome ?? null,
 })
-const incluir = { terminal: { select: { nome: true } }, transportadora: { select: { nome: true } }, cargas: { select: { toneladas: true, voltas: true } } } as const
+const incluir = { terminal: { select: { nome: true } }, transportadora: { select: { nome: true } }, cargas: { select: { toneladas: true, voltas: true, agendamentos: { select: { chegadaPrevista: true } } } } } as const
 
 // Terminais para o cliente escolher
 pedidos.get('/pedidos/terminais', exige(), async (_req, res) => {
@@ -140,4 +142,49 @@ pedidos.post('/terminal/pedidos-cliente/:id/recusar', exige('terminal'), async (
     { timeout: 30_000 },
   )
   res.json({ ok: true })
+})
+
+// Agenda do terminal: as voltas agendadas num dia, na ordem de chegada (a fila do dia)
+pedidos.get('/terminal/agenda', exige('terminal'), async (req, res) => {
+  const t = await terminalDo(req)
+  const { dia } = z.object({ dia: z.iso.date().optional() }).parse(req.query)
+  const ini = dia ? new Date(dia + 'T00:00:00') : diaDe(new Date())
+  const fim = new Date(+ini + 86_400_000)
+  const lista = await prisma.agendamento.findMany({
+    where: { terminalId: t.id, chegadaPrevista: { gte: ini, lt: fim } },
+    orderBy: [{ chegadaPrevista: 'asc' }, { id: 'asc' }],
+    omit: { polyline: true },
+    include: { carga: { include: { motorista: { select: { nome: true } }, pedido: { select: { codigo: true, cliente: true, produto: true, transportadora: { select: { nome: true } } } } } } },
+  })
+  // próximos dias com caminhões agendados, para o terminal navegar
+  const proximos = await prisma.agendamento.findMany({ where: { terminalId: t.id, chegadaPrevista: { gte: diaDe(new Date()) } }, select: { chegadaPrevista: true } })
+  const dias = [...new Set(proximos.map((a) => diaDe(a.chegadaPrevista).toISOString()))].sort()
+  res.json({
+    terminal: { nome: t.nome, porHora: t.capacidadeDescargaPorHora, triagem: triagemDo({ ...t, triagem: null }).triagem },
+    dia: ini,
+    dias,
+    fila: lista.map(({ carga, ...a }, i) => ({
+      ...a,
+      posicao: i + 1,
+      placa: carga.placa,
+      motorista: carga.motorista?.nome ?? null,
+      pedido: carga.pedido.codigo,
+      cliente: carga.pedido.cliente,
+      produto: carga.pedido.produto,
+      transportadora: carga.pedido.transportadora?.nome ?? null,
+      toneladas: carga.toneladas,
+    })),
+  })
+})
+
+// O cliente acompanha as viagens agendadas do pedido dele
+pedidos.get('/cliente/pedidos/:id/agenda', exige('cliente'), async (req, res) => {
+  const p = await prisma.pedido.findFirst({ where: { id: idDe(req), clienteOrgId: orgDe(req) } })
+  if (!p) throw erro(404, 'Pedido não encontrado')
+  const lista = await prisma.agendamento.findMany({
+    where: { carga: { pedidoId: p.id } },
+    orderBy: [{ chegadaPrevista: 'asc' }],
+    select: { id: true, volta: true, terminalId: true, saidaSugerida: true, chegadaPrevista: true, janelaInicio: true, janelaFim: true, distanciaKm: true, carga: { select: { placa: true, toneladas: true } } },
+  })
+  res.json(await Promise.all(lista.map(async ({ carga, ...a }) => ({ ...a, placa: carga.placa, toneladas: carga.toneladas, fila: await filaDoTerminal(a) }))))
 })
