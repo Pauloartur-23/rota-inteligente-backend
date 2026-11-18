@@ -260,3 +260,27 @@ transportadora.delete('/transportadora/pedidos/:id/cargas/:cargaId', equipe, asy
   await anotar(req, `Tirou um caminhão do pedido ${p.codigo}`)
   res.json({ ok: true })
 })
+
+// Trocar (ou tirar) o motorista de um caminhão do pedido
+transportadora.patch('/transportadora/pedidos/:id/cargas/:cargaId', equipe, async (req, res) => {
+  const p = await pedidoDaOrg(req)
+  const cargaId = z.coerce.number().int().positive().parse(req.params.cargaId)
+  const { motoristaId } = z.object({ motoristaId: z.number().int().positive().nullable() }).parse(req.body)
+  const c = p.cargas.find((x) => x.id === cargaId)
+  if (!c) throw erro(404, 'Caminhão não encontrado neste pedido')
+  const m = motoristaId ? await prisma.usuario.findFirst({ where: { id: motoristaId, organizacaoId: orgDe(req), perfil: 'motorista' } }) : null
+  if (motoristaId && !m) throw erro(404, 'Motorista não encontrado')
+  await prisma.carga.update({ where: { id: c.id }, data: { motoristaId: m?.id ?? null } })
+  await anotar(req, m ? `Pôs ${m.nome} no caminhão ${c.placa} do pedido ${p.codigo}` : `Tirou o motorista do caminhão ${c.placa} do pedido ${p.codigo}`)
+  res.json({ ok: true })
+})
+
+// Caminhões dos pedidos (todas as cargas), para o painel do operador achar os que estão sem motorista
+transportadora.get('/transportadora/cargas', equipe, async (req, res) => {
+  const cargas = await prisma.carga.findMany({
+    where: { pedido: { transportadoraId: orgDe(req) } },
+    orderBy: [{ data: 'asc' }, { id: 'asc' }],
+    include: { pedido: { select: { id: true, codigo: true, cliente: true, produto: true, origem: true, prazo: true } }, motorista: { select: { id: true, nome: true } } },
+  })
+  res.json(cargas)
+})
