@@ -33,7 +33,7 @@ Perfis: `admin` (porto), `cliente`, `transportadora`, `terminal`, `triagem`, `op
 - `GET /api/admin/cadastros?status=pendente`, `POST /api/admin/cadastros/:id/aprovar` e `/recusar { motivo }` (admin). Ao aprovar, login e senha gerada vão por email
 - `GET` e `POST /api/transportadora/equipe` (transportadora): cadastra operadores e motoristas, que também recebem login e senha por email
 
-O primeiro admin é criado ao subir o servidor (`ADMIN_EMAIL` e `ADMIN_SENHA` no `.env`; sem senha, uma é gerada e mostrada no console). Sem `SMTP_HOST`, os emails aparecem só no console do servidor. O mapa ainda é público.
+O primeiro admin é criado ao subir o servidor (`ADMIN_EMAIL` e `ADMIN_SENHA` no `.env`; sem senha, uma é gerada e mostrada no console). Os emails saem pela API da Brevo (`BREVO_API_KEY` e `EMAIL_REMETENTE`, um remetente verificado na Brevo); sem a chave, aparecem só no console do servidor. O mapa ainda é público.
 
 ## Documentos
 - `docs/PROMPT.md`: especificação completa do hackathon

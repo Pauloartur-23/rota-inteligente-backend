@@ -1,23 +1,24 @@
-import nodemailer from 'nodemailer'
+// Envio pela API HTTP da Brevo (https://developers.brevo.com/reference/sendtransacemail).
+const chave = process.env.BREVO_API_KEY?.trim()
+const remetenteBruto = process.env.EMAIL_REMETENTE?.trim() || 'Rota Inteligente <nao-responda@rota-inteligente.local>'
+// "Nome <email>" ou só "email"
+const [, nomeRemetente, emailRemetente] = remetenteBruto.match(/^(.*?)\s*<(.+)>$/) ?? [, 'Rota Inteligente', remetenteBruto]
 
-const host = process.env.SMTP_HOST?.trim()
-const transporte = host
-  ? nodemailer.createTransport({
-      host,
-      port: Number(process.env.SMTP_PORT) || 587,
-      secure: Number(process.env.SMTP_PORT) === 465,
-      auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
-    })
-  : null
-const remetente = process.env.EMAIL_REMETENTE?.trim() || 'Rota Inteligente <nao-responda@rota-inteligente.local>'
-
-/** Sem SMTP configurado o email só vai para o console (desenvolvimento). */
+/** Sem BREVO_API_KEY o email só vai para o console (desenvolvimento). */
 export async function enviarEmail(para: string, assunto: string, texto: string) {
-  if (!transporte) {
-    console.log(`\n[email não enviado: SMTP_HOST vazio]\nPara: ${para}\nAssunto: ${assunto}\n${texto}\n`)
+  if (!chave) {
+    console.log(`\n[email não enviado: BREVO_API_KEY vazia]\nPara: ${para}\nAssunto: ${assunto}\n${texto}\n`)
     return
   }
-  await transporte.sendMail({ from: remetente, to: para, subject: assunto, text: texto })
+  const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': chave, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ sender: { name: nomeRemetente, email: emailRemetente }, to: [{ email: para }], subject: assunto, textContent: texto }),
+  })
+  if (!r.ok) {
+    console.error('Brevo recusou o email:', r.status, await r.text())
+    throw Object.assign(new Error('Não foi possível enviar o email de acesso. Tente de novo.'), { status: 502 })
+  }
 }
 
 export const emailDeAcesso = (nome: string, email: string, senha: string) =>
