@@ -51,3 +51,9 @@ O primeiro admin é criado ao subir o servidor (`ADMIN_EMAIL` e `ADMIN_SENHA` no
 - `docs/PROMPT.md`: especificação completa do hackathon
 - `CONTEXTO.md`: histórico e decisões técnicas
 - `DADOS-POR-PERFIL.md`: quais dados cada perfil (motorista, cliente, transportadora, porto) vai ver
+
+## Deploy no Render
+O `render.yaml` já descreve o serviço (Render > **New > Blueprint** > este repositório, branch `dev`).
+- Build: `npm ci --include=dev`. Start: `npx prisma db push --skip-generate --accept-data-loss && npm start`.
+- Preencha no painel: `ADMIN_SENHA`, `TOMTOM_API_KEY`, `FRONTEND_URL` (endereço do site na Vercel) e, se quiser, `BREVO_API_KEY`, `EMAIL_REMETENTE` e `TESTE_SENHA`.
+- SQLite no disco do serviço: no plano grátis o banco recomeça a cada deploy ou reinício (o seed recria o dia sozinho; cadastros aprovados se perdem). O serviço grátis dorme após 15 min sem acesso e leva ~1 min para acordar.

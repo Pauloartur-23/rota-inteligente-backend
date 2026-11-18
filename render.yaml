@@ -1,0 +1,32 @@
+# Render Blueprint: backend da Rota Inteligente (Express + Socket.IO + Prisma/SQLite).
+# Render > New > Blueprint > este repositório. As variáveis com sync: false são preenchidas no painel (segredos).
+services:
+  - type: web
+    name: rota-inteligente-backend # vira https://rota-inteligente-backend.onrender.com (se o nome estiver livre)
+    runtime: node
+    plan: free
+    region: virginia # a mais perto do Brasil entre as do Render
+    branch: dev
+    # devDependencies também: o servidor roda com tsx e o banco é criado com o CLI do Prisma
+    buildCommand: npm ci --include=dev
+    # SQLite no disco do serviço: o banco é criado a cada início e o seed recria o dia simulado sozinho.
+    # shortcut: no plano grátis o disco não é permanente (cadastros somem a cada deploy/reinício); para guardar, usar Postgres.
+    startCommand: npx prisma db push --skip-generate --accept-data-loss && npm start
+    healthCheckPath: /api/mapa/estado
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: FRONTEND_URL # endereço do site na Vercel (Socket.IO direto), ex.: https://rota-inteligente.vercel.app
+        sync: false
+      - key: ADMIN_EMAIL
+        value: admin@porto.local
+      - key: ADMIN_SENHA
+        sync: false
+      - key: TOMTOM_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_REMETENTE
+        sync: false
+      - key: TESTE_SENHA # opcional: logins de teste da transportadora, operador e motorista
+        sync: false

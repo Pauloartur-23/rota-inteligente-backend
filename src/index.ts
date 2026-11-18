@@ -33,7 +33,10 @@ app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: 
 })
 
 const http = createServer(app)
-const io = new Server(http)
+// FRONTEND_URL (ex.: https://rota-inteligente.vercel.app, vários separados por vírgula): o site na Vercel abre o
+// Socket.IO direto aqui. Sem ela, só o mesmo endereço (desenvolvimento com o proxy do Vite).
+const origens = process.env.FRONTEND_URL?.split(',').map((o) => o.trim()).filter(Boolean)
+const io = new Server(http, origens?.length ? { cors: { origin: origens } } : {})
 setIo(io)
 
 try {
