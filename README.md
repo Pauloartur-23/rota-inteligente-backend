@@ -35,7 +35,11 @@ Perfis: `admin` (porto), `cliente`, `transportadora`, `terminal`, `triagem`, `op
 - `POST /api/auth/cadastro`: a entidade pede cadastro com os dados do tipo dela (fica `pendente`)
 - `POST /api/auth/login { email, senha }` → `{ token, usuario }`; `GET /api/auth/eu`; `POST /api/auth/sair`
 - `GET /api/admin/cadastros?status=pendente`, `POST /api/admin/cadastros/:id/aprovar` e `/recusar { motivo }` (admin). Ao aprovar, login e senha gerada vão por email
-- `GET` e `POST /api/transportadora/equipe` (transportadora): cadastra operadores e motoristas, que também recebem login e senha por email
+- `GET` e `POST /api/transportadora/equipe` (transportadora): cadastra operadores e motoristas, que também recebem login e senha por email; `DELETE /api/transportadora/equipe/:id` apaga
+- Área da transportadora em `src/routes/transportadora.ts`: viagens (rota, atribuir motorista), equipe (situação, reenviar acesso), alertas, comparação com e sem sistema, perfil (editar contato), frota e registro de atividades. O operador vê e atribui motoristas; só a transportadora cadastra, apaga e edita
+- `POST /api/auth/senha { atual, nova }`: qualquer usuário troca a própria senha
+
+Os caminhões do seed são repartidos entre as transportadoras aprovadas (`src/services/transportadoras.ts`), de novo a cada seed e a cada transportadora aprovada.
 
 O primeiro admin é criado ao subir o servidor (`ADMIN_EMAIL` e `ADMIN_SENHA` no `.env`; sem senha, uma é gerada e mostrada no console). Os emails saem pela API da Brevo (`BREVO_API_KEY` e `EMAIL_REMETENTE`, um remetente verificado na Brevo); sem a chave, aparecem só no console do servidor. O mapa ainda é público.
 

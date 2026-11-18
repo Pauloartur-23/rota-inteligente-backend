@@ -87,7 +87,8 @@ api.post(
       where: { id: c.id },
       data: { status: 'em_triagem', statusDesde: agora, vagaTriagem: vaga, horaChegadaPatio: c.horaChegadaPatio ?? agora, progressoRota: 1 },
     })
-    await registrar('triagem_entrada', `${t.nome}: ${c.placa} entrou na vaga ${vaga + 1} (QR lido).`, { caminhaoId: c.id, triagemId: t.id, vaga }, false)
+    const motorista = c.motoristaId ? (await prisma.usuario.findUnique({ where: { id: c.motoristaId }, select: { nome: true } }))?.nome : null
+    await registrar('triagem_entrada', `${t.nome}: ${c.placa}${motorista ? ` (${motorista})` : ''} entrou na vaga ${vaga + 1} (QR lido).`, { caminhaoId: c.id, triagemId: t.id, vaga }, false)
     return { placa: c.placa, vaga }
   }),
 )

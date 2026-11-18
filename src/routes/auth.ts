@@ -7,13 +7,13 @@ import { sujo } from '../eventos'
 import { emitirEstado } from '../loop'
 import { criarEntidadeAprovada } from '../services/entidades'
 
-// Login, pedidos de cadastro (aprovados pelo porto) e equipe da transportadora.
+// Login, troca de senha e pedidos de cadastro (aprovados pelo porto). A transportadora fica em ./transportadora.ts
 export const auth = Router()
 
-const erro = (status: number, msg: string) => Object.assign(new Error(msg), { status })
-const email = z.email().trim().toLowerCase()
-const texto = (max = 120) => z.string().trim().min(1).max(max)
-const idDe = (req: Request) => z.coerce.number().int().positive().parse(req.params.id)
+export const erro = (status: number, msg: string) => Object.assign(new Error(msg), { status })
+export const email = z.email().trim().toLowerCase()
+export const texto = (max = 120) => z.string().trim().min(1).max(max)
+export const idDe = (req: Request) => z.coerce.number().int().positive().parse(req.params.id)
 const tokenDe = (req: Request) => req.get('authorization')?.replace(/^Bearer /, '')
 
 // Campos específicos de cada tipo de entidade
@@ -37,7 +37,7 @@ const comuns = z.object({
   lng: z.coerce.number({ error: 'Marque a localização no mapa' }).min(-180).max(180),
 })
 
-type Usuario = { id: number; nome: string; email: string; perfil: string; organizacaoId: number | null }
+type Usuario = { id: number; nome: string; email: string; perfil: string; organizacaoId: number | null; foto?: string | null; dados?: string }
 declare module 'express-serve-static-core' {
   interface Request {
     usuario?: Usuario
@@ -56,7 +56,7 @@ export const exige =
     next()
   }
 
-async function emailLivre(e: string) {
+export async function emailLivre(e: string) {
   const [u, o] = await Promise.all([
     prisma.usuario.findUnique({ where: { email: e } }),
     prisma.organizacao.findFirst({ where: { email: e, status: 'pendente' } }),
@@ -67,7 +67,7 @@ async function emailLivre(e: string) {
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0]
 
 /** Cria o usuário com senha gerada e manda o email; se o email falhar, nada fica gravado. */
-async function criarUsuarioComEmail(
+export async function criarUsuarioComEmail(
   dados: { email: string; nome: string; perfil: string; organizacaoId: number; dados?: string },
   antes?: (tx: Tx) => Promise<unknown>,
 ) {
@@ -78,6 +78,19 @@ async function criarUsuarioComEmail(
       const u = await tx.usuario.create({ data: { ...dados, senhaHash: hashSenha(senha) } })
       await enviarEmail(dados.email, 'Seu acesso à Rota Inteligente', emailDeAcesso(dados.nome, dados.email, senha))
       return { id: u.id, nome: u.nome, email: u.email, perfil: u.perfil }
+    },
+    { timeout: 30_000 },
+  )
+}
+
+/** Gera senha nova, derruba as sessões antigas e manda o email; se o email falhar, a senha antiga continua. */
+export async function reenviarAcesso(u: { id: number; nome: string; email: string }) {
+  const senha = gerarSenha()
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.usuario.update({ where: { id: u.id }, data: { senhaHash: hashSenha(senha) } })
+      await tx.sessao.deleteMany({ where: { usuarioId: u.id } })
+      await enviarEmail(u.email, 'Seu novo acesso à Rota Inteligente', emailDeAcesso(u.nome, u.email, senha))
     },
     { timeout: 30_000 },
   )
@@ -99,6 +112,8 @@ const publico = (u: Usuario & { organizacao?: { id: number; nome: string; tipo: 
   email: u.email,
   perfil: u.perfil,
   organizacao: u.organizacao ? { id: u.organizacao.id, nome: u.organizacao.nome, tipo: u.organizacao.tipo } : null,
+  foto: u.foto ?? null,
+  info: ((JSON.parse(u.dados || '{}') as { perfil?: Record<string, string> }).perfil ?? {}) as { telefone?: string; cargo?: string; cidade?: string; sobre?: string },
 })
 
 // Pedido de cadastro de uma entidade (fica pendente até o porto aprovar)
@@ -132,8 +147,27 @@ auth.post('/auth/sair', exige(), async (req, res) => {
 
 // Minha conta: trocar o nome e a senha (página de perfil)
 auth.patch('/auth/eu', exige(), async (req, res) => {
-  const { nome } = z.object({ nome: texto() }).parse(req.body)
-  const u = await prisma.usuario.update({ where: { id: req.usuario!.id }, data: { nome }, include: { organizacao: true } })
+  const opc = (max: number) => z.string().trim().max(max).optional()
+  const b = z
+    .object({
+      nome: texto().optional(),
+      telefone: opc(30),
+      cargo: opc(80),
+      cidade: opc(120),
+      sobre: opc(500),
+      // foto já reduzida no navegador (256 px); null tira a foto
+      foto: z.string().max(400_000).regex(/^data:image\/(png|jpeg|webp);base64,/, 'Foto inválida').nullable().optional(),
+    })
+    .parse(req.body)
+  const atual = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id } })
+  const dados = JSON.parse(atual.dados || '{}') as { perfil?: Record<string, string> }
+  const info = { ...dados.perfil }
+  for (const k of ['telefone', 'cargo', 'cidade', 'sobre'] as const) if (b[k] !== undefined) info[k] = b[k]!
+  const u = await prisma.usuario.update({
+    where: { id: atual.id },
+    data: { ...(b.nome ? { nome: b.nome } : {}), ...(b.foto !== undefined ? { foto: b.foto } : {}), dados: JSON.stringify({ ...dados, perfil: info }) },
+    include: { organizacao: true },
+  })
   res.json(publico(u))
 })
 
@@ -182,23 +216,3 @@ auth.post('/admin/cadastros/:id/recusar', exige('admin'), async (req, res) => {
   res.json({ ok: true })
 })
 
-// Transportadora: cadastra operadores e motoristas, que recebem login e senha por email
-const membro = z.discriminatedUnion('perfil', [
-  z.object({ perfil: z.literal('operador'), nome: texto(), email }),
-  z.object({ perfil: z.literal('motorista'), nome: texto(), email, cnh: texto(20), telefone: z.string().trim().max(30).default('') }),
-])
-
-auth.get('/transportadora/equipe', exige('transportadora'), async (req, res) => {
-  const lista = await prisma.usuario.findMany({
-    where: { organizacaoId: req.usuario!.organizacaoId, perfil: { in: ['operador', 'motorista'] } },
-    orderBy: { nome: 'asc' },
-  })
-  res.json(lista.map((u) => ({ id: u.id, nome: u.nome, email: u.email, perfil: u.perfil, dados: JSON.parse(u.dados) })))
-})
-
-auth.post('/transportadora/equipe', exige('transportadora'), async (req, res) => {
-  const { perfil, nome, email: e, ...resto } = membro.parse(req.body)
-  await emailLivre(e)
-  const usuario = await criarUsuarioComEmail({ email: e, nome, perfil, organizacaoId: req.usuario!.organizacaoId!, dados: JSON.stringify(resto) })
-  res.status(201).json(usuario)
-})
