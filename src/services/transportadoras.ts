@@ -83,7 +83,7 @@ export async function rotaDa(transportadoraId: number, caminhaoId: number) {
 }
 
 /** Avisos do dia que tocam a transportadora: os caminhões dela e pausas/retomadas do terminal. */
-export async function alertasDa(transportadoraId: number) {
+export async function alertasDa(transportadoraId: number, limite = 20) {
   const [eventos, caminhoes] = await Promise.all([
     prisma.evento.findMany({ where: { hora: { gte: hojeAs(0) }, tipo: { not: 'plano' } }, orderBy: { id: 'desc' }, take: 300 }),
     prisma.caminhao.findMany({ where: { transportadoraId }, select: { id: true, placa: true } }),
@@ -95,7 +95,7 @@ export async function alertasDa(transportadoraId: number) {
       const refs = JSON.parse(e.refs) as { caminhaoId?: number; placas?: string[] }
       return e.tipo === 'pausa' || e.tipo === 'retomada' || ids.has(refs.caminhaoId!) || refs.placas?.some((p) => placas.has(p))
     })
-    .slice(0, 20)
+    .slice(0, limite)
     .map((e) => ({ id: e.id, hora: e.hora, tipo: e.tipo, descricao: e.descricao }))
 }
 

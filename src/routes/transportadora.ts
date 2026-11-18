@@ -1,5 +1,6 @@
 import { type Request, Router } from 'express'
 import { z } from 'zod'
+import { enviarEmail } from '../auth/email'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
 import { alertasDa, comparacaoSemSistema, pontual, rotaDa, situacaoDoMotorista, viagensDa } from '../services/transportadoras'
@@ -114,7 +115,33 @@ transportadora.post('/transportadora/viagens/:id/motorista', equipe, async (req,
 
 // ---------- Início ----------
 transportadora.get('/transportadora/alertas', equipe, async (req, res) => {
-  res.json(await alertasDa(orgDe(req)))
+  const limite = z.coerce.number().int().min(1).max(200).default(20).parse(req.query.limite)
+  res.json(await alertasDa(orgDe(req), limite))
+})
+
+// Aviso por email para motoristas da própria transportadora (todos ou os escolhidos)
+transportadora.post('/transportadora/avisos', equipe, async (req, res) => {
+  const { motoristaIds, assunto, mensagem } = z
+    .object({ motoristaIds: z.array(z.number().int().positive()).min(1).max(200), assunto: texto(120), mensagem: texto(2000) })
+    .parse(req.body)
+  const destinos = await prisma.usuario.findMany({ where: { id: { in: motoristaIds }, organizacaoId: orgDe(req), perfil: 'motorista' } })
+  if (!destinos.length) throw erro(404, 'Nenhum motorista encontrado')
+  const org = await prisma.organizacao.findUniqueOrThrow({ where: { id: orgDe(req) } })
+  const falharam: string[] = []
+  for (const m of destinos) {
+    try {
+      await enviarEmail(m.email, `${org.nome}: ${assunto}`, `Olá, ${m.nome}!
+
+${mensagem}
+
+Enviado por ${req.usuario!.nome} pela Rota Inteligente.`)
+    } catch {
+      falharam.push(m.nome)
+    }
+  }
+  const enviados = destinos.length - falharam.length
+  await anotar(req, `Mandou o aviso "${assunto}" para ${enviados} motorista${enviados === 1 ? '' : 's'}`)
+  res.json({ enviados, falharam })
 })
 
 transportadora.get('/transportadora/comparacao', equipe, async (_req, res) => {
