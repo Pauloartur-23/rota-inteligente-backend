@@ -7,6 +7,26 @@ import { exige } from './auth'
 // Tela do motorista: só a viagem do caminhão atribuído a ele, o código da guarita e os avisos dela.
 export const motorista = Router()
 
+// Ordem no terminal: quem ainda vai descarregar hoje, pela janela e pela saída sugerida.
+const ATIVOS = ['liberado', 'a_caminho', 'atrasado', 'no_patio', 'em_triagem', 'triado', 'chamado']
+const NO_PATIO = ['no_patio', 'em_triagem']
+async function filaDo(c: { id: number; terminalId: number; status: string }) {
+  if (!ATIVOS.includes(c.status)) return null
+  const todos = await prisma.caminhao.findMany({
+    where: { terminalId: c.terminalId, status: { in: ATIVOS } },
+    select: { id: true, status: true, horaChegadaPatio: true, cotas: { orderBy: { id: 'desc' }, take: 1, select: { janelaInicio: true, horaSaidaSugerida: true } } },
+  })
+  const t = (d?: Date | null) => (d ? +d : Infinity)
+  const ordem = todos.sort(
+    (a, b) => t(a.cotas[0]?.janelaInicio) - t(b.cotas[0]?.janelaInicio) || t(a.cotas[0]?.horaSaidaSugerida) - t(b.cotas[0]?.horaSaidaSugerida) || a.id - b.id,
+  )
+  const posicao = ordem.findIndex((x) => x.id === c.id) + 1
+  // na triagem: quantos chegaram antes e ainda esperam ser chamados
+  const patio = todos.filter((x) => NO_PATIO.includes(x.status)).sort((a, b) => t(a.horaChegadaPatio) - t(b.horaChegadaPatio) || a.id - b.id)
+  const naTriagem = NO_PATIO.includes(c.status) ? patio.findIndex((x) => x.id === c.id) + 1 : null
+  return { posicao, total: ordem.length, naFrente: posicao - 1, naTriagem, esperandoNaTriagem: patio.length }
+}
+
 motorista.get('/motorista/viagem', exige('motorista'), async (req, res) => {
   const u = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id }, include: { organizacao: true } })
   const c = await prisma.caminhao.findFirst({
@@ -25,6 +45,7 @@ motorista.get('/motorista/viagem', exige('motorista'), async (req, res) => {
     return
   }
   const cota = c.cotas[0]
+  const [fila, pedido] = await Promise.all([filaDo(c), cota ? prisma.participacao.findUnique({ where: { navioId_empresaId: { navioId: cota.navioId, empresaId: c.empresaId } } }) : null])
   const eventos = await prisma.evento.findMany({ where: { hora: { gte: hojeAs(0) }, tipo: { not: 'plano' } }, orderBy: { id: 'desc' }, take: 300 })
   const avisos = eventos
     .filter((e) => {
@@ -37,7 +58,10 @@ motorista.get('/motorista/viagem', exige('motorista'), async (req, res) => {
     agora: relogio.agora(),
     eu,
     viagem: {
+      id: c.id,
       placa: c.placa,
+      pedidoCodigo: pedido?.codigo ?? null,
+      fila,
       status: c.status,
       statusDesde: c.statusDesde,
       origem: c.origemNome,
