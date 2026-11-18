@@ -126,6 +126,28 @@ api.post(
   }),
 )
 
+// Cliente: acompanha o pedido (a carga dele num navio) pelo código, sem login, como um código de rastreio.
+// Devolve as viagens (cotas) dos caminhões desse pedido; posição e status ao vivo vêm do estado do mapa.
+api.get('/pedidos/:codigo', async (req, res) => {
+  const codigo = z.string().trim().toUpperCase().min(5).max(12).parse(req.params.codigo)
+  const p = await prisma.participacao.findUnique({ where: { codigo }, include: { empresa: true, navio: { include: { terminal: true } } } })
+  if (!p) throw erroHttp(404, `Pedido ${codigo} não encontrado`)
+  const cotas = await prisma.cota.findMany({
+    where: { navioId: p.navioId, empresaId: p.empresaId, caminhaoId: { not: null }, status: { in: ['atribuida', 'usada', 'expirada'] } },
+    orderBy: [{ janelaInicio: 'asc' }, { id: 'asc' }],
+    include: { caminhao: { select: { id: true, placa: true } } },
+  })
+  res.json({
+    codigo,
+    empresa: p.empresa.nome,
+    terminal: p.navio.terminal.nome,
+    navio: { nome: p.navio.nome, produto: p.navio.produto, tipoOperacao: p.navio.tipoOperacao, status: p.navio.status, previsaoAtracacao: p.navio.previsaoAtracacao },
+    toneladasNoNavio: p.toneladasNoNavio,
+    toneladasFeitas: p.toneladasJaNoArmazem,
+    viagens: cotas.map((c) => ({ caminhaoId: c.caminhao!.id, placa: c.caminhao!.placa, janelaInicio: c.janelaInicio, janelaFim: c.janelaFim, status: c.status })),
+  })
+})
+
 // Trânsito
 api.get('/transito/incidentes', async (_req, res) => {
   res.json(await incidentes())

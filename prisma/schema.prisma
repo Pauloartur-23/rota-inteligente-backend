@@ -98,6 +98,7 @@ model Participacao {
   empresa              Empresa @relation(fields: [empresaId], references: [id])
   toneladasNoNavio     Float
   toneladasJaNoArmazem Float   @default(0) // na importação: toneladas já retiradas
+  codigo               String? @unique // código do pedido para o cliente acompanhar (PED-XXXXX)
 
   @@unique([navioId, empresaId])
 }
