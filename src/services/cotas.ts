@@ -72,3 +72,16 @@ export function redistribuirPool(qtd: number, navioId: number, candidatos: Candi
   }
   return { dadas, sobra }
 }
+
+/**
+ * Fluxo do Carga Online: o PORTO dá a cota diária ao terminal e o TERMINAL divide entre as transportadoras.
+ * Pega o primeiro caminhão da fila (FIFO) cuja transportadora ainda tem cota no terminal e desconta 1.
+ * `restante` vazio = terminal ainda não distribuiu: ninguém é limitado. Caminhão sem transportadora não é limitado.
+ */
+export function proximoCaminhao<C extends { id: number; transportadoraId: number | null }>(fila: C[], restante: Map<number, number>) {
+  const i = fila.findIndex((c) => !restante.size || c.transportadoraId === null || (restante.get(c.transportadoraId) ?? 0) > 0)
+  if (i < 0) return undefined
+  const [c] = fila.splice(i, 1)
+  if (restante.size && c.transportadoraId !== null) restante.set(c.transportadoraId, (restante.get(c.transportadoraId) ?? 0) - 1)
+  return c
+}

@@ -13,7 +13,7 @@ cp .env.example .env              # opcional: TOMTOM_API_KEY
 npm run seed                      # cria o banco SQLite (prisma/dev.db) e os dados de exemplo
 npm run dev                       # API e Socket.IO em http://localhost:3001
 ```
-O relógio simulado começa andando quando o servidor sobe (1 s real = 1 min simulado). Às 18h o dia recomeça às 08:00.
+O relógio simulado começa andando quando o servidor sobe (2 s reais = 1 min simulado, `MS_POR_MINUTO`). Às 18h o dia recomeça às 08:00.
 
 ## Scripts
 - `npm test`: testes (Vitest) de cotas, escalonamento, motor da simulação e fila "sem sistema"
@@ -22,6 +22,8 @@ O relógio simulado começa andando quando o servidor sobe (1 s real = 1 min sim
 ## API
 - `GET /api/mapa/estado`: terminais, navios, empresas, caminhões, rotas e comparação "sem sistema"
 - `POST /api/terminais/:id/pausar { motivo }` e `POST /api/terminais/:id/retomar`
+- Porto e terminal: `GET/POST/PUT/DELETE /api/transportadoras` (delete em cascata), `PUT /api/terminais/:id/cota-diaria`, `PUT /api/terminais/:id/distribuicao` e `GET /api/porto/painel`
+- Locais e rotas: `GET /api/locais`, `PUT /api/locais/:tipo/:id` (admin), `POST /api/rotas/trajeto { lat, lng, terminalId }` (origem → triagem → terminal) e `GET /api/geocode?q=`
 - `GET /api/transito/incidentes` e `GET /api/transito/tiles/:z/:x/:y`: TomTom, só com `TOMTOM_API_KEY`
 - Socket.IO: `state:update` (a cada minuto simulado) e `alerta`
 

@@ -3,6 +3,9 @@ import { z } from 'zod'
 import { emailDeAcesso, enviarEmail } from '../auth/email'
 import { confereSenha, gerarSenha, hashSenha, novoToken } from '../auth/senha'
 import { prisma } from '../db'
+import { sujo } from '../eventos'
+import { emitirEstado } from '../loop'
+import { criarEntidadeAprovada } from '../services/entidades'
 
 // Login, pedidos de cadastro (aprovados pelo porto) e equipe da transportadora.
 export const auth = Router()
@@ -18,9 +21,21 @@ const pedido = z.discriminatedUnion('tipo', [
   z.object({ tipo: z.literal('cliente'), dados: z.object({ tipoCliente: z.enum(['exportador', 'importador', 'cooperativa']), cidade: texto() }) }),
   z.object({ tipo: z.literal('transportadora'), dados: z.object({ rntrc: texto(20), cidade: texto() }) }),
   z.object({ tipo: z.literal('terminal'), dados: z.object({ endereco: texto(200), capacidadeDescargaPorHora: z.coerce.number().int().positive() }) }),
-  z.object({ tipo: z.literal('triagem'), dados: z.object({ endereco: texto(200), vagasPatio: z.coerce.number().int().positive() }) }),
+  z.object({
+    tipo: z.literal('triagem'),
+    dados: z.object({ endereco: texto(200), vagasPatio: z.coerce.number().int().positive(), raioKm: z.coerce.number().min(0.2).max(10).optional() }),
+  }),
 ])
-const comuns = z.object({ nome: texto(), documento: texto(20), email, telefone: z.string().trim().max(30).default('') })
+// Localização (ponto no mapa) é obrigatória: vira o ícone no mapa e a base do cálculo das rotas
+const comuns = z.object({
+  nome: texto(),
+  documento: texto(20),
+  email,
+  telefone: z.string().trim().max(30).default(''),
+  endereco: z.string().trim().max(200).default(''),
+  lat: z.coerce.number({ error: 'Marque a localização no mapa' }).min(-90).max(90),
+  lng: z.coerce.number({ error: 'Marque a localização no mapa' }).min(-180).max(180),
+})
 
 type Usuario = { id: number; nome: string; email: string; perfil: string; organizacaoId: number | null }
 declare module 'express-serve-static-core' {
@@ -91,7 +106,8 @@ auth.post('/auth/cadastro', async (req, res) => {
   const c = comuns.parse(req.body)
   const p = pedido.parse(req.body)
   await emailLivre(c.email)
-  const o = await prisma.organizacao.create({ data: { ...c, tipo: p.tipo, dados: JSON.stringify(p.dados) } })
+  const endereco = c.endereco || ('endereco' in p.dados ? p.dados.endereco : '')
+  const o = await prisma.organizacao.create({ data: { ...c, endereco, tipo: p.tipo, dados: JSON.stringify(p.dados) } })
   res.status(201).json({ id: o.id, status: o.status })
 })
 
@@ -130,7 +146,10 @@ auth.post('/admin/cadastros/:id/aprovar', exige('admin'), async (req, res) => {
     // updateMany com status no filtro: dois cliques ao mesmo tempo não aprovam duas vezes
     const r = await tx.organizacao.updateMany({ where: { id: o.id, status: 'pendente' }, data: { status: 'aprovado' } })
     if (!r.count) throw erro(409, 'Este cadastro já foi tratado')
+    await criarEntidadeAprovada(tx, o) // entra na operação com a localização do cadastro
   })
+  sujo.rotas = true // os mapas recarregam e mostram o ícone novo
+  await emitirEstado()
   res.json({ ok: true, usuario })
 })
 

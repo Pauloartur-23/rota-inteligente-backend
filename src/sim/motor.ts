@@ -1,5 +1,5 @@
 // Motor da simulação: um passo = 1 minuto simulado. Puro (sem banco), para testar e para avançar vários minutos de uma vez.
-import { BERCOS_DESCARGA, MIN_CHAMADO_ATE_DESCARGA, PATIO, RAIO_CERCA_KM, TOLERANCIA_MIN } from '../config'
+import { BERCOS_DESCARGA, MIN_CHAMADO_ATE_DESCARGA, TOLERANCIA_MIN, VELOCIDADE_VOLTA_KMH } from '../config'
 import { acumulado, addMin, diffMin, distKm, hhmm, type LatLng, type Ponto, pontoNaRota, pt, rumo } from '../util'
 
 export type RotaM = { poly: LatLng[]; acc: number[]; duracaoMin: number }
@@ -22,8 +22,13 @@ export type CaminhaoM = {
   horaSaidaReal: Date | null
   horaChegadaPatio: Date | null
   esperaPatioMin: number | null
+  /** Cota da viagem atual: a primeira `atribuida` (pela janela) ou, sem nenhuma, a última do dia. */
   cota: CotaM | null
+  /** Todas as cotas do dia do caminhão, pela janela (carrossel: mais de uma). */
+  cotas: CotaM[]
   rota: RotaM | null
+  /** Caminho triagem → garagem da transportadora, para a volta da última viagem (null = volta para a origem). */
+  garagem: LatLng[] | null
 }
 export type TerminalM = {
   id: number
@@ -34,14 +39,40 @@ export type TerminalM = {
   motivoPausa: string | null
   pausaAte: Date | null
   capacidadeDescargaPorHora: number
+  /** Pátio de triagem do terminal: a cerca virtual (raioKm) e as vagas de espera ficam nele. */
+  triagem: Ponto & { raioKm: number }
+  /** Caminho da triagem até o terminal (quando o caminhão é chamado). */
+  caminhoTriagem: LatLng[]
 }
-export type Mundo = { terminais: Map<number, TerminalM>; caminhoes: CaminhaoM[]; patioTerminal: LatLng[] }
+export type Mundo = { terminais: Map<number, TerminalM>; caminhoes: CaminhaoM[] }
 export type Saida = {
   eventos: { tipo: string; descricao: string; refs: Record<string, unknown> }[]
   concluidos: { navioId: number; empresaId: number; toneladas: number }[]
 }
 
 const EM_VIAGEM = ['a_caminho', 'atrasado']
+
+/** Ainda tem viagem marcada hoje (carrossel): volta para a origem para carregar; senão vai para a garagem. */
+const temProxima = (c: CaminhaoM) => c.cota?.status === 'atribuida'
+
+const voltas = new Map<string, RotaM>()
+/**
+ * Rota da volta, pelas mesmas estradas: terminal → triagem (caminho do chamado, ao contrário) e daí até a origem
+ * (a rota da ida, ao contrário) ou até a garagem, na última viagem. Tempo pela distância a VELOCIDADE_VOLTA_KMH.
+ */
+export function rotaDeVolta(c: CaminhaoM, t: TerminalM): RotaM | null {
+  if (!c.rota) return null
+  const paraGaragem = !temProxima(c) && !!c.garagem && c.garagem.length > 1
+  const k = `${c.id}|${paraGaragem}|${c.rota.poly.length}|${t.caminhoTriagem.length}`
+  let r = voltas.get(k)
+  if (!r) {
+    const poly = [...t.caminhoTriagem].reverse().concat(paraGaragem ? c.garagem! : [...c.rota.poly].reverse())
+    const acc = acumulado(poly)
+    r = { poly, acc, duracaoMin: Math.max(1, ((acc[acc.length - 1] ?? 0) / VELOCIDADE_VOLTA_KMH) * 60) }
+    voltas.set(k, r)
+  }
+  return r
+}
 const NA_ORIGEM = ['na_fila_empresa', 'liberado']
 
 /**
@@ -72,10 +103,10 @@ export function vaga(base: Ponto, i: number, cols: number, dxM: number, dyM: num
   return [base.lat + y / 110_574, base.lng + x / (111_320 * Math.cos((base.lat * Math.PI) / 180))]
 }
 
-let accPatioTerminal: { poly: LatLng[]; acc: number[] } | null = null
+const accs = new WeakMap<LatLng[], number[]>()
 const accDe = (poly: LatLng[]) => {
-  if (accPatioTerminal?.poly !== poly) accPatioTerminal = { poly, acc: acumulado(poly) }
-  return accPatioTerminal.acc
+  if (!accs.has(poly)) accs.set(poly, acumulado(poly))
+  return accs.get(poly)!
 }
 
 export function passo(m: Mundo, agora: Date, s: Saida) {
@@ -99,8 +130,10 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
       const { pos } = pontoNaRota(c.rota.poly, c.rota.acc, c.progressoRota)
       colocar(c, pos)
     }
-    if (EM_VIAGEM.includes(c.status) && distKm({ lat: c.posLat, lng: c.posLng }, PATIO) <= RAIO_CERCA_KM) {
-      mudar(c, 'no_patio', agora) // cerca virtual de 2 km
+    const tri = m.terminais.get(c.terminalId)?.triagem
+    // fim da rota também conta como chegada (a triagem pode ter mudado de lugar depois que ele saiu)
+    if (tri && EM_VIAGEM.includes(c.status) && (distKm({ lat: c.posLat, lng: c.posLng }, tri) <= tri.raioKm || c.progressoRota >= 1)) {
+      mudar(c, 'no_patio', agora) // cerca virtual da triagem (2 km no seed)
       c.horaChegadaPatio = agora
     }
     if (c.status === 'a_caminho' && c.cota && c.rota) {
@@ -110,26 +143,49 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
     if (c.cota && [...NA_ORIGEM, ...EM_VIAGEM].includes(c.status) && agora > addMin(c.cota.janelaFim, TOLERANCIA_MIN)) {
       mudar(c, 'perdeu_vaga', agora)
       c.cota.status = 'expirada'
+      // as próximas viagens do carrossel dependiam desta: também saem (o pool redistribui no próximo plano)
+      for (const x of c.cotas) if (x.status === 'atribuida') x.status = 'expirada'
       s.eventos.push({ tipo: 'perdeu_vaga', descricao: `${c.placa} perdeu a vaga da janela das ${hhmm(c.cota.janelaInicio)}.`, refs: { caminhaoId: c.id } })
     }
   }
 
-  const accPT = accDe(m.patioTerminal)
   for (const t of m.terminais.values()) {
+    const accPT = accDe(t.caminhoTriagem)
     const doTerminal = m.caminhoes.filter((c) => c.terminalId === t.id)
     for (const c of doTerminal) {
       if (c.status === 'chamado' && c.statusDesde) {
         const f = diffMin(agora, c.statusDesde) / MIN_CHAMADO_ATE_DESCARGA
         if (f >= 1) mudar(c, 'descarregando', agora)
         else {
-          const { pos } = pontoNaRota(m.patioTerminal, accPT, f)
+          const { pos } = pontoNaRota(t.caminhoTriagem, accPT, f)
           colocar(c, pos)
         }
       } else if (c.status === 'descarregando' && c.statusDesde && diffMin(agora, c.statusDesde) >= minDescarga(t)) {
-        mudar(c, 'concluido', agora)
         if (c.cota) {
           c.cota.status = 'usada'
           s.concluidos.push({ navioId: c.cota.navioId, empresaId: c.empresaId, toneladas: c.capacidadeToneladas })
+          c.cota = c.cotas.find((x) => x.status === 'atribuida') ?? c.cota // próxima viagem do carrossel, se houver
+        }
+        // descarregou: volta pela estrada (para a origem, se tem outra viagem hoje, ou para a garagem)
+        mudar(c, c.rota ? 'retornando' : 'concluido', agora)
+        c.progressoRota = 0
+      } else if (c.status === 'retornando') {
+        const volta = rotaDeVolta(c, t)
+        if (!volta) {
+          mudar(c, 'concluido', agora)
+          continue
+        }
+        c.progressoRota = Math.min(1, c.progressoRota + 1 / volta.duracaoMin)
+        colocar(c, pontoNaRota(volta.poly, volta.acc, c.progressoRota).pos)
+        if (c.progressoRota >= 1) {
+          if (temProxima(c)) {
+            // chegou na origem: carrega e espera a hora de saída da próxima cota (liberado)
+            mudar(c, 'liberado', agora)
+            c.progressoRota = 0
+            c.horaSaidaReal = null
+            c.horaChegadaPatio = null
+            c.esperaPatioMin = null
+          } else mudar(c, 'concluido', agora) // fim do dia: estacionado na garagem (ou na origem)
         }
       }
     }
@@ -151,16 +207,44 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
 
 /** Quem está parado ocupa uma vaga: pátio da empresa, pátio de triagem, berço de descarga ou saída do terminal. */
 export function arrumarParados(m: Mundo) {
-  for (const c of m.caminhoes) if (NA_ORIGEM.includes(c.status)) colocar(c, vaga({ lat: c.origemLat, lng: c.origemLng }, c.ordemFila - 1, 6, 45, 60))
+  // Na origem (garagem): uma grade por lugar, porque caminhões de empresas diferentes dividem a mesma garagem
+  const naOrigem = new Map<string, CaminhaoM[]>()
+  for (const c of m.caminhoes) {
+    if (!NA_ORIGEM.includes(c.status)) continue
+    const k = `${c.origemLat},${c.origemLng}`
+    naOrigem.set(k, [...(naOrigem.get(k) ?? []), c])
+  }
+  for (const cams of naOrigem.values())
+    cams.sort((a, b) => a.empresaId - b.empresaId || a.ordemFila - b.ordemFila || a.id - b.id).forEach((c, i) => colocar(c, vaga({ lat: c.origemLat, lng: c.origemLng }, i, 6, 45, 60)))
 
   const porChegada = (a: CaminhaoM, b: CaminhaoM) => +(a.horaChegadaPatio ?? 0) - +(b.horaChegadaPatio ?? 0) || a.id - b.id
   const porDesde = (a: CaminhaoM, b: CaminhaoM) => +(a.statusDesde ?? 0) - +(b.statusDesde ?? 0) || a.id - b.id
-  m.caminhoes.filter((c) => c.status === 'no_patio' && c.progressoRota >= 1).sort(porChegada).forEach((c, i) => colocar(c, vaga(PATIO, i, 8, 35, 50)))
+  // Cada triagem tem a própria grade de vagas (terminais que dividem a triagem dividem as vagas)
+  const naTriagem = new Map<string, { base: Ponto; cams: CaminhaoM[] }>()
+  for (const c of m.caminhoes) {
+    const tri = m.terminais.get(c.terminalId)?.triagem
+    if (!tri || c.status !== 'no_patio' || c.progressoRota < 1) continue
+    const k = `${tri.lat},${tri.lng}`
+    if (!naTriagem.has(k)) naTriagem.set(k, { base: tri, cams: [] })
+    naTriagem.get(k)!.cams.push(c)
+  }
+  for (const { base, cams } of naTriagem.values()) cams.sort(porChegada).forEach((c, i) => colocar(c, vaga(base, i, 8, 35, 50)))
 
   for (const t of m.terminais.values()) {
     const doTerminal = m.caminhoes.filter((c) => c.terminalId === t.id)
     doTerminal.filter((c) => c.status === 'descarregando').sort(porDesde).forEach((c, i) => colocar(c, vaga(t, i % BERCOS_DESCARGA, BERCOS_DESCARGA, 60, 0)))
+    // sem rota não há volta: fica na saída do terminal. Quem voltou fica numa grade no fim da volta (garagem/origem)
     const saida = { lat: t.lat - 250 / 110_574, lng: t.lng }
-    doTerminal.filter((c) => c.status === 'concluido').sort(porDesde).forEach((c, i) => colocar(c, vaga(saida, i, 8, 35, 50)))
+    doTerminal.filter((c) => c.status === 'concluido' && !c.rota).sort(porDesde).forEach((c, i) => colocar(c, vaga(saida, i, 8, 35, 50)))
+    const estacionados = new Map<string, { base: Ponto; cams: CaminhaoM[] }>()
+    for (const c of doTerminal) {
+      const volta = c.status === 'concluido' && rotaDeVolta(c, t)
+      if (!volta) continue
+      const [lat, lng] = volta.poly[volta.poly.length - 1]
+      const k = `${lat},${lng}`
+      if (!estacionados.has(k)) estacionados.set(k, { base: { lat, lng }, cams: [] })
+      estacionados.get(k)!.cams.push(c)
+    }
+    for (const { base, cams } of estacionados.values()) cams.sort(porDesde).forEach((c, i) => colocar(c, vaga(base, i, 6, 35, 45)))
   }
 }

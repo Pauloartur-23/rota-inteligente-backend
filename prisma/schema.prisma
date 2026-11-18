@@ -18,8 +18,60 @@ model Terminal {
   status                    String    @default("operando") // operando | pausado
   motivoPausa               String?
   pausaAte                  DateTime? // previsão de retomada; as janelas são empurradas para depois dela
+  cotaDiaria                Int       @default(40) // cotas/dia que o PORTO dá ao terminal (Carga Online: pela produtividade)
+  endereco                  String    @default("")
+  triagemId                 Int? // pátio de triagem por onde passam os caminhões deste terminal (rota: origem → triagem → terminal)
+  triagem                   Triagem?  @relation(fields: [triagemId], references: [id], onDelete: SetNull)
+  organizacaoId             Int?      @unique // cadastro aprovado pelo porto que gerou este terminal (login do terminal)
+  organizacao               Organizacao? @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
   navios                    Navio[]
   caminhoes                 Caminhao[]
+  cotasTransportadoras      CotaTransportadora[]
+}
+
+// Pátio de triagem: o caminhão entra na cerca (raioKm), espera numa vaga e é chamado ao terminal.
+model Triagem {
+  id            Int          @id @default(autoincrement())
+  nome          String
+  endereco      String       @default("")
+  lat           Float
+  lng           Float
+  raioKm        Float        @default(1)
+  vagasPatio    Int          @default(40)
+  organizacaoId Int?         @unique
+  organizacao   Organizacao? @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
+  terminais     Terminal[]
+}
+
+// Dona dos caminhões. O porto cadastra; apagar leva junto os caminhões (cascade) e as cotas voltam ao pool.
+model Transportadora {
+  id            Int                  @id @default(autoincrement())
+  nome          String
+  cnpj          String               @unique
+  rntrc         String               @default("")
+  cidade        String               @default("")
+  telefone      String               @default("")
+  email         String               @default("")
+  endereco      String               @default("")
+  lat           Float? // sede/garagem (ícone no mapa)
+  lng           Float?
+  criadaEm      DateTime             @default(now())
+  organizacaoId Int?                 @unique
+  organizacao   Organizacao?         @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
+  caminhoes     Caminhao[]
+  cotas         CotaTransportadora[]
+}
+
+// O TERMINAL divide a cota diária dele entre as transportadoras (soma <= Terminal.cotaDiaria).
+model CotaTransportadora {
+  id               Int            @id @default(autoincrement())
+  terminalId       Int
+  terminal         Terminal       @relation(fields: [terminalId], references: [id], onDelete: Cascade)
+  transportadoraId Int
+  transportadora   Transportadora @relation(fields: [transportadoraId], references: [id], onDelete: Cascade)
+  quantidade       Int
+
+  @@unique([terminalId, transportadoraId])
 }
 
 model Navio {
@@ -55,6 +107,8 @@ model Empresa {
   cidade        String
   lat           Float
   lng           Float
+  organizacaoId Int?           @unique // cliente aprovado pelo porto
+  organizacao   Organizacao?   @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
   participacoes Participacao[]
   caminhoes     Caminhao[]
   cotas         Cota[]
@@ -69,6 +123,8 @@ model Caminhao {
   empresa             Empresa   @relation(fields: [empresaId], references: [id])
   terminalId          Int // terminal de destino
   terminal            Terminal  @relation(fields: [terminalId], references: [id])
+  transportadoraId    Int?
+  transportadora      Transportadora? @relation(fields: [transportadoraId], references: [id], onDelete: Cascade)
   origemNome          String
   origemLat           Float
   origemLng           Float
@@ -86,6 +142,10 @@ model Caminhao {
   horaSaidaReal       DateTime?
   horaChegadaPatio    DateTime?
   esperaPatioMin      Float? // preenchido quando o caminhão é chamado
+  // Carrossel: o caminhão faz mais de uma viagem no dia (várias cotas); o planejador encaixa a próxima depois do ciclo
+  carrossel           Boolean   @default(false)
+  // Caminho triagem → garagem da transportadora ([[lat, lng]]), para a volta da última viagem do dia
+  garagemPolyline     String    @default("")
   rota                Rota?
   cotas               Cota[]
 }
@@ -113,7 +173,7 @@ model Cota {
   empresaId         Int
   empresa           Empresa   @relation(fields: [empresaId], references: [id])
   caminhaoId        Int?
-  caminhao          Caminhao? @relation(fields: [caminhaoId], references: [id])
+  caminhao          Caminhao? @relation(fields: [caminhaoId], references: [id], onDelete: SetNull) // caminhão apagado: a cota fica sem dono
   janelaInicio      DateTime
   janelaFim         DateTime
   horaSaidaSugerida DateTime?
@@ -149,8 +209,16 @@ model Organizacao {
   dados      String    @default("{}") // JSON com os campos específicos do tipo
   status     String    @default("pendente") // pendente | aprovado | recusado
   motivo     String? // motivo da recusa
+  endereco   String    @default("")
+  lat        Float? // localização pedida no cadastro; ao aprovar vira o ponto no mapa e a base das rotas
+  lng        Float?
   criadoEm   DateTime  @default(now())
   usuarios   Usuario[]
+  // entidade da operação criada ao aprovar (uma por tipo)
+  empresa        Empresa?
+  transportadora Transportadora?
+  terminal       Terminal?
+  triagem        Triagem?
 }
 
 model Usuario {

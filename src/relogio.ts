@@ -1,6 +1,6 @@
 import { addMin, hojeAs } from './util'
 
-// Relógio simulado: no "play", cada segundo real avança 1 minuto simulado (o laço fica em loop.ts).
+// Relógio simulado: no "play", cada MS_POR_MINUTO real (config.ts) avança 1 minuto simulado (o laço fica em loop.ts).
 const estado = { agora: hojeAs(8), rodando: false, tempoReal: false }
 
 export const relogio = {

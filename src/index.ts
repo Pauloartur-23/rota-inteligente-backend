@@ -36,6 +36,6 @@ try {
   process.exit(1)
 }
 reiniciarSimulacao()
-relogio.play() // a simulação já começa andando: 1 s real = 1 min simulado
+relogio.play() // a simulação já começa andando: MS_POR_MINUTO real (2 s) = 1 min simulado
 iniciarLaco()
 http.listen(PORT, () => console.log(`API e Socket.IO em http://localhost:${PORT}`))

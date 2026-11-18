@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { PATIO, ROTAS_PROVEDOR, TOMTOM_API_KEY } from '../config'
-import { TERMINAL_SEED } from '../dados-seed'
+import { RAIO_CERCA_KM, ROTAS_PROVEDOR, TOMTOM_API_KEY } from '../config'
+import { TERMINAL_SEED, TRIAGEM_SEED } from '../dados-seed'
 import { prisma } from '../db'
 import { acumulado, addMin, buscarJson, distanciaALinhaKm, distKm, type LatLng, type Ponto, pt, simplificarIdx } from '../util'
 
@@ -79,7 +79,8 @@ export async function buscarRotaOsrm(origem: Ponto, destino: Ponto) {
       naBr.push(br && pts.length > 1)
     })
   }
-  const idx = simplificarIdx(pts)
+  // 2 m: mantém o desenho das rotatórias e curvas (com 15 m uma rotatória de 30 m virava um quadrado)
+  const idx = simplificarIdx(pts, 0.002)
   // Segmento simplificado j cobre os originais idx[j-1]+1..idx[j]: é BR-280 se a maioria deles for
   const flags = idx.map((b, j) => {
     if (!j) return false
@@ -239,9 +240,68 @@ export async function calcularRota(origem: Ponto, destino: Ponto, chegada: Date)
 /** Trecho crítico da BR-280 (destaque no mapa e base da fila "sem sistema"). */
 export const linhaBr280 = (): LatLng[] => arquivoDemo()?.br280 ?? []
 
-/** Caminho do pátio de triagem até o terminal (quando o caminhão é chamado). */
-export const caminhoPatioTerminal = (): LatLng[] =>
-  arquivoDemo()?.patioTerminal ?? [
-    [PATIO.lat, PATIO.lng],
-    [TERMINAL_SEED.lat, TERMINAL_SEED.lng],
+// ---------- Triagem → terminal e trajeto completo ----------
+
+/** Triagem do terminal. Sem triagem cadastrada, a cerca e a espera ficam no próprio terminal (rota direta). */
+export function triagemDo(t: { lat: number; lng: number; triagem: { lat: number; lng: number; raioKm: number } | null }) {
+  const triagem = t.triagem ? { lat: t.triagem.lat, lng: t.triagem.lng, raioKm: t.triagem.raioKm } : { lat: t.lat, lng: t.lng, raioKm: RAIO_CERCA_KM }
+  return { triagem, caminhoTriagem: caminhoTriagemTerminal(triagem, t) }
+}
+
+const caminhos = new Map<string, LatLng[]>()
+const buscando = new Set<string>()
+
+/**
+ * Caminho da triagem até o terminal (quando o caminhão é chamado). Síncrono, porque o laço roda a cada segundo:
+ * a dupla do seed usa o caminho salvo nas rotas demo; outra dupla começa em linha reta e troca pelo caminho do
+ * OSRM quando ele responder (uma busca por dupla, guardada em memória).
+ */
+export function caminhoTriagemTerminal(tri: Ponto, term: Ponto): LatLng[] {
+  const k = chave(tri, term)
+  const pronto = caminhos.get(k)
+  if (pronto) return pronto
+  // a dupla do seed tem o caminho salvo nas rotas demo: serve enquanto o OSRM (mais detalhado) não responde
+  const demo = arquivoDemo()?.patioTerminal
+  const doSeed = !!demo && distKm(tri, TRIAGEM_SEED) < 0.2 && distKm(term, TERMINAL_SEED) < 0.2
+  if (ROTAS_PROVEDOR === 'demo' && doSeed) {
+    caminhos.set(k, demo!)
+    return demo!
+  }
+  if (ROTAS_PROVEDOR !== 'demo' && !buscando.has(k)) {
+    buscando.add(k)
+    buscarRotaOsrm(tri, term)
+      .then((r) => caminhos.set(k, r.polyline))
+      .catch((e) => console.warn(`[rotas] triagem → terminal pelo OSRM falhou: ${(e as Error).message}`))
+  }
+  if (doSeed) return demo!
+  return [
+    [tri.lat, tri.lng],
+    [term.lat, term.lng],
   ]
+}
+
+/**
+ * Trajeto completo do caminhão: posição → triagem (com trânsito, para chegar às `chegada`) → terminal.
+ * O segundo trecho começa quando o caminhão é chamado no pátio; aqui ele sai logo depois de chegar.
+ */
+export async function trajetoCompleto(origem: Ponto, triagem: Ponto, terminal: Ponto, chegada: Date) {
+  const ate = await calcularRota(origem, triagem, chegada)
+  const depois = await calcularRota(triagem, terminal, addMin(chegada, 30)).catch(() => null)
+  const linha = depois?.polyline ?? caminhoTriagemTerminal(triagem, terminal)
+  return {
+    provedor: ate.provedor,
+    trechos: [
+      { de: 'origem', ate: 'triagem', distanciaKm: ate.distanciaKm, tempoMin: ate.tempoComTransitoMin, atrasoTransitoMin: ate.atrasoTransitoMin, polyline: ate.polyline },
+      {
+        de: 'triagem',
+        ate: 'terminal',
+        distanciaKm: depois?.distanciaKm ?? distKm(triagem, terminal),
+        tempoMin: depois?.tempoComTransitoMin ?? null,
+        atrasoTransitoMin: depois?.atrasoTransitoMin ?? 0,
+        polyline: linha,
+      },
+    ],
+    saidaSugerida: ate.partidaCalculada,
+    chegadaTriagem: ate.chegadaPrevista,
+  }
+}
