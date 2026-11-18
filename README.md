@@ -32,7 +32,8 @@ Perfis: `admin` (porto), `cliente`, `transportadora`, `terminal`, `triagem`, `op
 - `POST /api/auth/login { email, senha }` → `{ token, usuario }`; `GET /api/auth/eu`; `POST /api/auth/sair`
 - `GET /api/admin/cadastros?status=pendente`, `POST /api/admin/cadastros/:id/aprovar` e `/recusar { motivo }` (admin). Ao aprovar, login e senha gerada vão por email
 - `GET` e `POST /api/transportadora/equipe` (transportadora): cadastra operadores e motoristas, que também recebem login e senha por email; `DELETE /api/transportadora/equipe/:id` apaga
-- `GET /api/transportadora/viagens` (importações e exportações dos caminhões dela) e `GET /api/transportadora/perfil`
+- Área da transportadora em `src/routes/transportadora.ts`: viagens (rota, atribuir motorista), equipe (situação, reenviar acesso), alertas, comparação com e sem sistema, perfil (editar contato), frota e registro de atividades. O operador vê e atribui motoristas; só a transportadora cadastra, apaga e edita
+- `POST /api/auth/senha { atual, nova }`: qualquer usuário troca a própria senha
 
 Os caminhões do seed são repartidos entre as transportadoras aprovadas (`src/services/transportadoras.ts`), de novo a cada seed e a cada transportadora aprovada.
 

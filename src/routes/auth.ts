@@ -3,15 +3,15 @@ import { z } from 'zod'
 import { emailDeAcesso, enviarEmail } from '../auth/email'
 import { confereSenha, gerarSenha, hashSenha, novoToken } from '../auth/senha'
 import { prisma } from '../db'
-import { distribuirCaminhoes, viagensDa } from '../services/transportadoras'
+import { distribuirCaminhoes } from '../services/transportadoras'
 
-// Login, pedidos de cadastro (aprovados pelo porto) e equipe da transportadora.
+// Login, troca de senha e pedidos de cadastro (aprovados pelo porto). A transportadora fica em ./transportadora.ts
 export const auth = Router()
 
-const erro = (status: number, msg: string) => Object.assign(new Error(msg), { status })
-const email = z.email().trim().toLowerCase()
-const texto = (max = 120) => z.string().trim().min(1).max(max)
-const idDe = (req: Request) => z.coerce.number().int().positive().parse(req.params.id)
+export const erro = (status: number, msg: string) => Object.assign(new Error(msg), { status })
+export const email = z.email().trim().toLowerCase()
+export const texto = (max = 120) => z.string().trim().min(1).max(max)
+export const idDe = (req: Request) => z.coerce.number().int().positive().parse(req.params.id)
 const tokenDe = (req: Request) => req.get('authorization')?.replace(/^Bearer /, '')
 
 // Campos específicos de cada tipo de entidade
@@ -42,7 +42,7 @@ export const exige =
     next()
   }
 
-async function emailLivre(e: string) {
+export async function emailLivre(e: string) {
   const [u, o] = await Promise.all([
     prisma.usuario.findUnique({ where: { email: e } }),
     prisma.organizacao.findFirst({ where: { email: e, status: 'pendente' } }),
@@ -53,7 +53,7 @@ async function emailLivre(e: string) {
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0]
 
 /** Cria o usuário com senha gerada e manda o email; se o email falhar, nada fica gravado. */
-async function criarUsuarioComEmail(
+export async function criarUsuarioComEmail(
   dados: { email: string; nome: string; perfil: string; organizacaoId: number; dados?: string },
   antes?: (tx: Tx) => Promise<unknown>,
 ) {
@@ -64,6 +64,19 @@ async function criarUsuarioComEmail(
       const u = await tx.usuario.create({ data: { ...dados, senhaHash: hashSenha(senha) } })
       await enviarEmail(dados.email, 'Seu acesso à Rota Inteligente', emailDeAcesso(dados.nome, dados.email, senha))
       return { id: u.id, nome: u.nome, email: u.email, perfil: u.perfil }
+    },
+    { timeout: 30_000 },
+  )
+}
+
+/** Gera senha nova, derruba as sessões antigas e manda o email; se o email falhar, a senha antiga continua. */
+export async function reenviarAcesso(u: { id: number; nome: string; email: string }) {
+  const senha = gerarSenha()
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.usuario.update({ where: { id: u.id }, data: { senhaHash: hashSenha(senha) } })
+      await tx.sessao.deleteMany({ where: { usuarioId: u.id } })
+      await enviarEmail(u.email, 'Seu novo acesso à Rota Inteligente', emailDeAcesso(u.nome, u.email, senha))
     },
     { timeout: 30_000 },
   )
@@ -143,41 +156,14 @@ auth.post('/admin/cadastros/:id/recusar', exige('admin'), async (req, res) => {
   res.json({ ok: true })
 })
 
-// Transportadora: cadastra operadores e motoristas, que recebem login e senha por email
-const membro = z.discriminatedUnion('perfil', [
-  z.object({ perfil: z.literal('operador'), nome: texto(), email }),
-  z.object({ perfil: z.literal('motorista'), nome: texto(), email, cnh: texto(20), telefone: z.string().trim().max(30).default('') }),
-])
-
-auth.get('/transportadora/equipe', exige('transportadora'), async (req, res) => {
-  const lista = await prisma.usuario.findMany({
-    where: { organizacaoId: req.usuario!.organizacaoId, perfil: { in: ['operador', 'motorista'] } },
-    orderBy: { nome: 'asc' },
-  })
-  res.json(lista.map((u) => ({ id: u.id, nome: u.nome, email: u.email, perfil: u.perfil, dados: JSON.parse(u.dados), criadoEm: u.criadoEm })))
-})
-
-auth.post('/transportadora/equipe', exige('transportadora'), async (req, res) => {
-  const { perfil, nome, email: e, ...resto } = membro.parse(req.body)
-  await emailLivre(e)
-  const usuario = await criarUsuarioComEmail({ email: e, nome, perfil, organizacaoId: req.usuario!.organizacaoId!, dados: JSON.stringify(resto) })
-  res.status(201).json(usuario)
-})
-
-// Apaga só operador ou motorista da própria transportadora (as sessões dele caem junto)
-auth.delete('/transportadora/equipe/:id', exige('transportadora'), async (req, res) => {
-  const r = await prisma.usuario.deleteMany({
-    where: { id: idDe(req), organizacaoId: req.usuario!.organizacaoId, perfil: { in: ['operador', 'motorista'] } },
-  })
-  if (!r.count) throw erro(404, 'Membro da equipe não encontrado')
+// Qualquer usuário logado troca a própria senha (as outras sessões dele caem)
+auth.post('/auth/senha', exige(), async (req, res) => {
+  const { atual, nova } = z.object({ atual: z.string().min(1).max(200), nova: z.string().min(8, 'A senha nova precisa de pelo menos 8 caracteres').max(200) }).parse(req.body)
+  const u = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id } })
+  if (!confereSenha(atual, u.senhaHash)) throw erro(400, 'A senha atual está incorreta')
+  await prisma.$transaction([
+    prisma.usuario.update({ where: { id: u.id }, data: { senhaHash: hashSenha(nova) } }),
+    prisma.sessao.deleteMany({ where: { usuarioId: u.id, token: { not: tokenDe(req) } } }),
+  ])
   res.json({ ok: true })
-})
-
-auth.get('/transportadora/perfil', exige('transportadora'), async (req, res) => {
-  const o = await prisma.organizacao.findUniqueOrThrow({ where: { id: req.usuario!.organizacaoId! } })
-  res.json({ nome: o.nome, documento: o.documento, email: o.email, telefone: o.telefone, dados: JSON.parse(o.dados), criadoEm: o.criadoEm })
-})
-
-auth.get('/transportadora/viagens', exige('transportadora'), async (req, res) => {
-  res.json(await viagensDa(req.usuario!.organizacaoId!))
 })

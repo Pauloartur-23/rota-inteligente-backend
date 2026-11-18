@@ -9,12 +9,14 @@ import { iniciarLaco, reiniciarSimulacao } from './loop'
 import { relogio } from './relogio'
 import { api } from './routes'
 import { auth, garantirAdmin } from './routes/auth'
+import { transportadora } from './routes/transportadora'
 import { prepararAoIniciar } from './seed'
 import { distribuirCaminhoes } from './services/transportadoras'
 
 const app = express()
 app.use(express.json())
 app.use('/api', auth)
+app.use('/api', transportadora)
 app.use('/api', api)
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof z.ZodError) {
