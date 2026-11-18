@@ -67,6 +67,8 @@ model Caminhao {
   telefone            String    @default("")
   empresaId           Int
   empresa             Empresa   @relation(fields: [empresaId], references: [id])
+  transportadoraId    Int? // Organizacao do tipo transportadora dona do caminhão
+  transportadora      Organizacao? @relation(fields: [transportadoraId], references: [id])
   terminalId          Int // terminal de destino
   terminal            Terminal  @relation(fields: [terminalId], references: [id])
   origemNome          String
@@ -151,6 +153,7 @@ model Organizacao {
   motivo     String? // motivo da recusa
   criadoEm   DateTime  @default(now())
   usuarios   Usuario[]
+  caminhoes  Caminhao[]
 }
 
 model Usuario {

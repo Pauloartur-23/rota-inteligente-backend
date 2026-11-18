@@ -2,6 +2,7 @@ import { CAMINHOES_POR_EMPRESA, EMPRESAS_SEED, NAVIOS_SEED, TERMINAL_SEED } from
 import { prisma } from './db'
 import { relogio } from './relogio'
 import { gerarCotasDoTerminal } from './services/plano'
+import { distribuirCaminhoes } from './services/transportadoras'
 import { vaga } from './sim/motor'
 import { addMin, hojeAs } from './util'
 
@@ -85,6 +86,7 @@ export async function seed() {
     }),
   })
 
+  await distribuirCaminhoes()
   await gerarCotasDoTerminal(terminal.id)
   return {
     terminais: 1,

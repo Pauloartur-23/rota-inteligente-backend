@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { emailDeAcesso, enviarEmail } from '../auth/email'
 import { confereSenha, gerarSenha, hashSenha, novoToken } from '../auth/senha'
 import { prisma } from '../db'
+import { distribuirCaminhoes, viagensDa } from '../services/transportadoras'
 
 // Login, pedidos de cadastro (aprovados pelo porto) e equipe da transportadora.
 export const auth = Router()
@@ -131,6 +132,7 @@ auth.post('/admin/cadastros/:id/aprovar', exige('admin'), async (req, res) => {
     const r = await tx.organizacao.updateMany({ where: { id: o.id, status: 'pendente' }, data: { status: 'aprovado' } })
     if (!r.count) throw erro(409, 'Este cadastro já foi tratado')
   })
+  if (o.tipo === 'transportadora') await distribuirCaminhoes() // a nova transportadora já recebe caminhões
   res.json({ ok: true, usuario })
 })
 
@@ -152,7 +154,7 @@ auth.get('/transportadora/equipe', exige('transportadora'), async (req, res) => 
     where: { organizacaoId: req.usuario!.organizacaoId, perfil: { in: ['operador', 'motorista'] } },
     orderBy: { nome: 'asc' },
   })
-  res.json(lista.map((u) => ({ id: u.id, nome: u.nome, email: u.email, perfil: u.perfil, dados: JSON.parse(u.dados) })))
+  res.json(lista.map((u) => ({ id: u.id, nome: u.nome, email: u.email, perfil: u.perfil, dados: JSON.parse(u.dados), criadoEm: u.criadoEm })))
 })
 
 auth.post('/transportadora/equipe', exige('transportadora'), async (req, res) => {
@@ -160,4 +162,22 @@ auth.post('/transportadora/equipe', exige('transportadora'), async (req, res) =>
   await emailLivre(e)
   const usuario = await criarUsuarioComEmail({ email: e, nome, perfil, organizacaoId: req.usuario!.organizacaoId!, dados: JSON.stringify(resto) })
   res.status(201).json(usuario)
+})
+
+// Apaga só operador ou motorista da própria transportadora (as sessões dele caem junto)
+auth.delete('/transportadora/equipe/:id', exige('transportadora'), async (req, res) => {
+  const r = await prisma.usuario.deleteMany({
+    where: { id: idDe(req), organizacaoId: req.usuario!.organizacaoId, perfil: { in: ['operador', 'motorista'] } },
+  })
+  if (!r.count) throw erro(404, 'Membro da equipe não encontrado')
+  res.json({ ok: true })
+})
+
+auth.get('/transportadora/perfil', exige('transportadora'), async (req, res) => {
+  const o = await prisma.organizacao.findUniqueOrThrow({ where: { id: req.usuario!.organizacaoId! } })
+  res.json({ nome: o.nome, documento: o.documento, email: o.email, telefone: o.telefone, dados: JSON.parse(o.dados), criadoEm: o.criadoEm })
+})
+
+auth.get('/transportadora/viagens', exige('transportadora'), async (req, res) => {
+  res.json(await viagensDa(req.usuario!.organizacaoId!))
 })

@@ -10,6 +10,7 @@ import { relogio } from './relogio'
 import { api } from './routes'
 import { auth, garantirAdmin } from './routes/auth'
 import { prepararAoIniciar } from './seed'
+import { distribuirCaminhoes } from './services/transportadoras'
 
 const app = express()
 app.use(express.json())
@@ -31,6 +32,7 @@ setIo(io)
 try {
   await garantirAdmin()
   if (await prepararAoIniciar()) console.log('Dia simulado recomeçado às 08:00 (seed).')
+  else await distribuirCaminhoes() // banco antigo: caminhões ainda sem transportadora
 } catch (e) {
   console.error('Banco não está pronto. Rode "npm run seed" na raiz do projeto.\n', e)
   process.exit(1)
