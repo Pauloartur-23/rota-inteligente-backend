@@ -10,6 +10,7 @@ import { relogio } from './relogio'
 import { api } from './routes'
 import { auth, garantirAdmin } from './routes/auth'
 import { motorista } from './routes/motorista'
+import { pedidos } from './routes/pedidos'
 import { transportadora } from './routes/transportadora'
 import { prepararAoIniciar } from './seed'
 import { garantirEntidadesTransportadoras } from './services/transportadoras'
@@ -19,6 +20,7 @@ app.use(express.json({ limit: '1mb' })) // a foto de perfil vem em base64
 app.use('/api', auth)
 app.use('/api', transportadora)
 app.use('/api', motorista)
+app.use('/api', pedidos)
 app.use('/api', api)
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof z.ZodError) {

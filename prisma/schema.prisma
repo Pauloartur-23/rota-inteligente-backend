@@ -27,6 +27,7 @@ model Terminal {
   navios                    Navio[]
   caminhoes                 Caminhao[]
   cotasTransportadoras      CotaTransportadora[]
+  pedidos                   Pedido[]
 }
 
 // Pátio de triagem: o caminhão entra na cerca (raioKm), espera numa vaga e é chamado ao terminal.
@@ -228,23 +229,25 @@ model Organizacao {
   // área da transportadora
   veiculos       Veiculo[]
   atividades     Atividade[]
-  pedidos        Pedido[]
+  pedidos        Pedido[]        @relation("PedidosDaTransportadora")
+  pedidosFeitos  Pedido[]        @relation("PedidosDoCliente")
 }
 
 model Usuario {
-  id            Int          @id @default(autoincrement())
-  email         String       @unique
-  nome          String
-  foto          String? // foto de perfil (data URL pequena, até ~300 KB)
-  senhaHash     String
-  perfil        String
-  dados         String       @default("{}") // JSON (ex.: CNH do motorista)
-  organizacaoId Int?
-  organizacao   Organizacao? @relation(fields: [organizacaoId], references: [id])
-  criadoEm      DateTime     @default(now())
-  sessoes       Sessao[]
-  caminhoes     Caminhao[]
-  cargas        Carga[]
+  id              Int          @id @default(autoincrement())
+  email           String       @unique
+  nome            String
+  foto            String? // foto de perfil (data URL pequena, até ~300 KB)
+  senhaHash       String
+  perfil          String
+  dados           String       @default("{}") // JSON (ex.: CNH do motorista)
+  organizacaoId   Int?
+  organizacao     Organizacao? @relation(fields: [organizacaoId], references: [id])
+  criadoEm        DateTime     @default(now())
+  sessoes         Sessao[]
+  caminhoes       Caminhao[]
+  cargas          Carga[]
+  pedidosOperados Pedido[]     @relation("OperadorDoPedido")
 }
 
 model Sessao {
@@ -277,9 +280,23 @@ model Atividade {
 
 // Pedido de transporte do cliente. O operador abre pelo código e divide a carga em caminhões.
 // shortcut: enquanto a área do cliente não existe, alguns pedidos de demonstração são criados ao subir.
+// Pedido: o cliente cadastra com o código que já tem (codigoCliente); o terminal valida e o sistema gera
+// o PED-XXXXX (codigo), que o cliente passa à transportadora. A transportadora designa um operador, que
+// divide a carga em caminhões (cada um faz `voltas` viagens: o rodízio) e põe os motoristas.
 model Pedido {
   id               Int          @id @default(autoincrement())
-  codigo           String       @unique
+  codigo           String?      @unique // PED-XXXXX, gerado quando o terminal libera
+  codigoCliente    String? // código que o cliente já tem (do navio/booking)
+  status           String       @default("liberado") // aguardando | liberado | recusado
+  motivoRecusa     String?
+  clienteOrgId     Int?
+  clienteOrg       Organizacao? @relation("PedidosDoCliente", fields: [clienteOrgId], references: [id])
+  terminalId       Int?
+  terminal         Terminal?    @relation(fields: [terminalId], references: [id])
+  operadorId       Int?
+  operador         Usuario?     @relation("OperadorDoPedido", fields: [operadorId], references: [id], onDelete: SetNull)
+  horasPorVolta    Float? // tempo de uma volta do rodízio (ida, descarga e volta)
+  liberadoEm       DateTime?
   cliente          String
   tipoOperacao     String // exportacao | importacao
   produto          String
@@ -288,7 +305,7 @@ model Pedido {
   navio            String?
   prazo            DateTime?
   transportadoraId Int?
-  transportadora   Organizacao? @relation(fields: [transportadoraId], references: [id])
+  transportadora   Organizacao? @relation("PedidosDaTransportadora", fields: [transportadoraId], references: [id])
   criadoEm         DateTime     @default(now())
   cargas           Carga[]
 }
@@ -301,8 +318,9 @@ model Carga {
   placa       String
   motoristaId Int?
   motorista   Usuario?  @relation(fields: [motoristaId], references: [id], onDelete: SetNull)
-  toneladas   Float
-  data        DateTime?
+  toneladas   Float // por volta
+  voltas      Int       @default(1) // rodízio: quantas viagens este caminhão faz no pedido
+  data        DateTime? // dia e hora da primeira volta
   criadoEm    DateTime  @default(now())
 }
 
