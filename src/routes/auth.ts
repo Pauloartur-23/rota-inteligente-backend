@@ -130,6 +130,28 @@ auth.post('/auth/sair', exige(), async (req, res) => {
   res.json({ ok: true })
 })
 
+// Minha conta: trocar o nome e a senha (página de perfil)
+auth.patch('/auth/eu', exige(), async (req, res) => {
+  const { nome } = z.object({ nome: texto() }).parse(req.body)
+  const u = await prisma.usuario.update({ where: { id: req.usuario!.id }, data: { nome }, include: { organizacao: true } })
+  res.json(publico(u))
+})
+
+/** Troca a senha: confere a atual e encerra as outras sessões (os outros aparelhos precisam entrar de novo). */
+auth.post('/auth/senha', exige(), async (req, res) => {
+  const { atual, nova } = z
+    .object({ atual: z.string().min(1).max(200), nova: z.string().min(8, 'A senha nova precisa ter pelo menos 8 caracteres').max(200) })
+    .parse(req.body)
+  const u = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id } })
+  if (!confereSenha(atual, u.senhaHash)) throw erro(400, 'A senha atual não confere')
+  if (atual === nova) throw erro(400, 'A senha nova precisa ser diferente da atual')
+  await prisma.$transaction([
+    prisma.usuario.update({ where: { id: u.id }, data: { senhaHash: hashSenha(nova) } }),
+    prisma.sessao.deleteMany({ where: { usuarioId: u.id, token: { not: tokenDe(req) } } }),
+  ])
+  res.json({ ok: true })
+})
+
 // Porto: aprova ou recusa os pedidos
 auth.get('/admin/cadastros', exige('admin'), async (req, res) => {
   const status = z.enum(['pendente', 'aprovado', 'recusado']).default('pendente').parse(req.query.status)

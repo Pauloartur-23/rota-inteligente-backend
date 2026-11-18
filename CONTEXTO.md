@@ -111,6 +111,11 @@ A branch `feat/login-registro` (login, pedido de cadastro, aprovação pelo port
 ### Velocidade
 O relógio simulado anda **1 minuto a cada 2 s reais** (`MS_POR_MINUTO` em `config.ts`). Antes era 1 s. O dia de 08:00 às 18:00 leva cerca de 20 min. O dia também recomeça assim que nenhum caminhão tem mais o que fazer (depois das 09:00), então o mapa nunca fica parado.
 
+### Modelo do porto e Minha conta
+- `public/models/porto-low-poly.glb`: aparece no ponto do porto e em cada terminal, com uns 500 m de largura e no mínimo cerca de 60 px de longe (`camadasDosLocais` em `marcadores.ts`). Os rótulos ficam ao lado. `LUZES` foi exportado de `marcadores.ts` para a página Locais.
+- **/conta**: cabeçalho com iniciais, perfil e organização; atalhos por perfil; "Meus dados" (nome editável, email só pelo porto); "Segurança" (trocar senha); Sair.
+- API nova: `PATCH /api/auth/eu { nome }` e `POST /api/auth/senha { atual, nova }`. A senha nova precisa ter 8 caracteres ou mais. Ao trocar a senha, as outras sessões do usuário são encerradas.
+
 ### Desenho das rotas, cores e cerca
 - As rotas do OSRM são simplificadas com tolerância de **2 m** (`buscarRotaOsrm`). Antes eram 15 m, e as rotatórias viravam quadrados. `data/rotas-demo.json` foi gerado de novo com essa tolerância e já inclui as garagens.
 - Triagem → terminal: o caminho do OSRM vale assim que ele responde. O salvo nas rotas demo só é usado enquanto isso ou no modo `ROTAS_PROVEDOR=demo`.
