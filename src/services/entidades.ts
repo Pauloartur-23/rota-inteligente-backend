@@ -37,13 +37,14 @@ export async function criarEntidadeAprovada(tx: Tx, o: Organizacao) {
       // os caminhões do terminal novo passam pela triagem mais próxima dele (o porto pode trocar em Locais)
       const triagens = await tx.triagem.findMany()
       const perto = triagens.sort((a, b) => distKm(a, local) - distKm(b, local))[0]
+      if (!perto) throw erroHttp(409, 'Cadastre e aprove um pátio de triagem antes: todo terminal precisa de uma triagem')
       return tx.terminal.create({
         data: {
           nome: o.nome,
           endereco: o.endereco,
           ...local,
           capacidadeDescargaPorHora: Number(dados.capacidadeDescargaPorHora) || 10,
-          triagemId: perto?.id ?? null,
+          triagemId: perto.id,
           organizacaoId,
         },
       })

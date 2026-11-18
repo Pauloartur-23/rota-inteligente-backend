@@ -260,7 +260,8 @@ porto.put(
     const tipo = z.enum(['terminal', 'triagem', 'transportadora']).parse(req.params.tipo)
     let afetados: number[] = []
     if (tipo === 'terminal') {
-      const d = z.object({ ...ponto, triagemId: z.coerce.number().int().positive().nullable().optional() }).parse(corpo)
+      // a triagem do terminal é obrigatória: pode trocar, não pode tirar
+      const d = z.object({ ...ponto, triagemId: z.coerce.number().int().positive('Todo terminal precisa de uma triagem').optional() }).parse(corpo)
       if (d.triagemId && !(await prisma.triagem.findUnique({ where: { id: d.triagemId } }))) throw erroHttp(400, 'Triagem não encontrada')
       await prisma.terminal.update({ where: { id }, data: d })
       afetados = [id]

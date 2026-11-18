@@ -1,8 +1,8 @@
 import { MIN_CARREGAMENTO, MIN_PATIO_DESCARGA } from '../config'
 import { prisma } from '../db'
-import { addMin, buscarJson, erroHttp, novoCodigo } from '../util'
+import { acumulado, addMin, buscarJson, erroHttp, novoCodigo } from '../util'
 import { escalonar } from './escalonamento'
-import { calcularRota, type RotaCalculada, triagemDo } from './routing'
+import { caminhoTriagemTerminal, calcularRota, type RotaCalculada } from './routing'
 
 // Liga o pedido ao cálculo de rota e de fila. Quando um caminhão do pedido tem placa e motorista, cada volta
 // dele ganha: a rota calculada para o horário da chegada (TomTom com trânsito, OSRM ou demo), a primeira janela
@@ -69,7 +69,12 @@ export async function agendarCarga(cargaId: number): Promise<number> {
   if (!c.placa || !c.motoristaId || !c.data || !p.terminal || p.status !== 'liberado') return 0
   const origem = await origemDoPedido(p)
   if (!origem) throw erroHttp(409, `Não achei a cidade de origem "${p.origem}" no mapa, nem a localização do cliente ou da transportadora`)
-  const { triagem } = triagemDo(p.terminal) // a rota vai até o pátio de triagem do terminal
+  // Toda volta passa pela triagem do terminal (obrigatória no banco). Exportação: origem → triagem → terminal.
+  // Importação: o caminhão chega pela triagem para buscar a carga e volta carregado pelo mesmo caminho
+  // (terminal → triagem → destino). A janela é a da entrada na triagem.
+  const triagem = p.terminal.triagem
+  const trechoTerminal = caminhoTriagemTerminal(triagem, p.terminal)
+  const kmTriagemTerminal = acumulado(trechoTerminal).at(-1) ?? 0
 
   // janelas que outros caminhões já ocupam neste terminal (chave = início da janela em ms)
   const ocupadas = new Map<number, number>()
@@ -105,15 +110,16 @@ export async function agendarCarga(cargaId: number): Promise<number> {
       cargaId,
       volta: k + 1,
       terminalId: p.terminal.id,
+      triagemId: triagem.id,
       janelaInicio: j.inicio,
       janelaFim: j.fim,
       chegadaPrevista: j.chegada,
       saidaSugerida: j.saidaSugerida,
-      distanciaKm: r.distanciaKm,
+      distanciaKm: r.distanciaKm + kmTriagemTerminal,
       tempoMin: r.tempoComTransitoMin,
       atrasoTransitoMin: r.atrasoTransitoMin,
       provedor: r.provedor,
-      polyline: JSON.stringify(r.polyline),
+      polyline: JSON.stringify([...r.polyline, ...trechoTerminal.slice(1)]), // origem → triagem → terminal
       codigoAcesso: codigos[k],
     })
     // pronto de novo: espera e descarga no porto + volta vazio (mesmo tempo) + carregamento

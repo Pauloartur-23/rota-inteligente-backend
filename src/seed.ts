@@ -31,25 +31,22 @@ export async function seed() {
     prisma.participacao.deleteMany(),
     prisma.navio.deleteMany(),
     prisma.empresa.deleteMany({ where: seu }),
-    prisma.terminal.deleteMany({ where: seu }),
-    prisma.triagem.deleteMany({ where: seu }),
   ])
   relogio.reset()
 
-  const triagem = await prisma.triagem.create({ data: TRIAGEM_SEED })
-  const terminal = await prisma.terminal.create({ data: { ...TERMINAL_SEED, triagemId: triagem.id, cotaDiaria: antigo?.cotaDiaria } })
-  // terminais aprovados que usavam a triagem do seed (apagada acima, SetNull) voltam a usar a nova
-  await prisma.terminal.updateMany({ where: { triagemId: null }, data: { triagemId: triagem.id } })
+  // A triagem e o terminal do seed são atualizados no lugar (não apagados): a triagem é obrigatória para os terminais
+  // e os pedidos e agendamentos apontam para o terminal.
+  const triagemAntiga = await prisma.triagem.findFirst({ where: seu, orderBy: { id: 'asc' } })
+  const triagem = triagemAntiga ? await prisma.triagem.update({ where: { id: triagemAntiga.id }, data: TRIAGEM_SEED }) : await prisma.triagem.create({ data: TRIAGEM_SEED })
+  const pronto = { ...TERMINAL_SEED, triagemId: triagem.id, status: 'operando', motivoPausa: null, pausaAte: null }
+  const terminal = antigo
+    ? await prisma.terminal.update({ where: { id: antigo.id }, data: pronto })
+    : await prisma.terminal.create({ data: { ...TERMINAL_SEED, triagemId: triagem.id } })
   if (!(await prisma.transportadora.count())) {
     for (const { cota, ...t } of TRANSPORTADORAS_SEED) {
       const r = await prisma.transportadora.create({ data: { ...t, email: `contato@${t.nome.toLowerCase().normalize('NFD').replace(/[^a-z]/g, '')}.com.br` } })
       await prisma.cotaTransportadora.create({ data: { terminalId: terminal.id, transportadoraId: r.id, quantidade: cota } })
     }
-  } else if (antigo) {
-    // o terminal antigo foi apagado (cascade): a divisão volta no terminal novo
-    await prisma.cotaTransportadora.createMany({
-      data: antigo.cotasTransportadoras.map((d) => ({ terminalId: terminal.id, transportadoraId: d.transportadoraId, quantidade: d.quantidade })),
-    })
   }
   // bancos de antes da localização: as transportadoras do seed ganham o ponto da garagem
   for (const t of TRANSPORTADORAS_SEED) await prisma.transportadora.updateMany({ where: { cnpj: t.cnpj, lat: null }, data: { lat: t.lat, lng: t.lng } })

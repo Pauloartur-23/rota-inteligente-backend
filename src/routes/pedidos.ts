@@ -1,10 +1,10 @@
 import { randomInt } from 'node:crypto'
+import type { Prisma } from '@prisma/client'
 import { type Request, Router } from 'express'
 import { z } from 'zod'
 import { enviarEmail } from '../auth/email'
 import { prisma } from '../db'
 import { diaDe, filaDoTerminal } from '../services/agenda'
-import { triagemDo } from '../services/routing'
 import { erro, exige, idDe, texto } from './auth'
 
 // Começo do pedido: o cliente cadastra com o código que já tem; o terminal valida e gera o PED-XXXXX,
@@ -160,7 +160,7 @@ pedidos.get('/terminal/agenda', exige('terminal'), async (req, res) => {
   const proximos = await prisma.agendamento.findMany({ where: { terminalId: t.id, chegadaPrevista: { gte: diaDe(new Date()) } }, select: { chegadaPrevista: true } })
   const dias = [...new Set(proximos.map((a) => diaDe(a.chegadaPrevista).toISOString()))].sort()
   res.json({
-    terminal: { nome: t.nome, porHora: t.capacidadeDescargaPorHora, triagem: triagemDo({ ...t, triagem: null }).triagem },
+    terminal: { nome: t.nome, porHora: t.capacidadeDescargaPorHora },
     dia: ini,
     dias,
     fila: lista.map(({ carga, ...a }, i) => ({
@@ -187,4 +187,92 @@ pedidos.get('/cliente/pedidos/:id/agenda', exige('cliente'), async (req, res) =>
     select: { id: true, volta: true, terminalId: true, saidaSugerida: true, chegadaPrevista: true, janelaInicio: true, janelaFim: true, distanciaKm: true, carga: { select: { placa: true, toneladas: true } } },
   })
   res.json(await Promise.all(lista.map(async ({ carga, ...a }) => ({ ...a, placa: carga.placa, toneladas: carga.toneladas, fila: await filaDoTerminal(a) }))))
+})
+
+// ---------- Controles: a triagem e o terminal leem o código (QR ou digitado) de cada volta ----------
+// agendado → na_triagem (triagem leu) → liberado (triagem liberou) → no_terminal (terminal leu) → concluido (descarga feita)
+const ETAPA: Record<string, string> = {
+  agendado: 'ainda não chegou à triagem',
+  na_triagem: 'está na triagem',
+  liberado: 'foi liberado pela triagem',
+  no_terminal: 'já está no terminal',
+  concluido: 'já descarregou',
+}
+const codigoDe = (corpo: unknown) => z.object({ codigo: z.string().trim().toUpperCase().length(6, 'O código tem 6 caracteres') }).parse(corpo).codigo
+const comDetalhes = { carga: { include: { motorista: { select: { nome: true } }, pedido: { select: { codigo: true, cliente: true, produto: true, tipoOperacao: true } } } } } as const
+type ComDetalhes = Prisma.AgendamentoGetPayload<{ include: typeof comDetalhes; omit: { polyline: true } }>
+const resumo = ({ carga, ...a }: ComDetalhes) => ({
+  ...a,
+  placa: carga.placa,
+  motorista: carga.motorista?.nome ?? null,
+  pedido: carga.pedido.codigo,
+  cliente: carga.pedido.cliente,
+  produto: carga.pedido.produto,
+  tipoOperacao: carga.pedido.tipoOperacao,
+  toneladas: carga.toneladas,
+})
+const mesmoDia = (a: Date, b: Date) => +diaDe(a) === +diaDe(b)
+
+async function triagemDo(req: Request) {
+  const t = await prisma.triagem.findUnique({ where: { organizacaoId: orgDe(req) } })
+  if (!t) throw erro(403, 'Sua conta não está ligada a um pátio de triagem')
+  return t
+}
+
+// Triagem: as voltas do dia que passam por ela
+pedidos.get('/triagem/agendamentos', exige('triagem'), async (req, res) => {
+  const t = await triagemDo(req)
+  const { dia } = z.object({ dia: z.iso.date().optional() }).parse(req.query)
+  const ini = dia ? new Date(dia + 'T00:00:00') : diaDe(new Date())
+  const lista = await prisma.agendamento.findMany({
+    where: { triagemId: t.id, chegadaPrevista: { gte: ini, lt: new Date(+ini + 86_400_000) } },
+    orderBy: [{ chegadaPrevista: 'asc' }, { id: 'asc' }],
+    omit: { polyline: true },
+    include: comDetalhes,
+  })
+  res.json({ triagem: t.nome, dia: ini, lista: lista.map(resumo) })
+})
+
+// Triagem lê o código do motorista: confere que é desta triagem e de hoje, e registra a entrada
+pedidos.post('/triagem/agendamentos/ler', exige('triagem'), async (req, res) => {
+  const t = await triagemDo(req)
+  const codigo = codigoDe(req.body)
+  const a = await prisma.agendamento.findUnique({ where: { codigoAcesso: codigo }, omit: { polyline: true }, include: comDetalhes })
+  if (!a) throw erro(404, `Código ${codigo} não encontrado`)
+  if (a.triagemId !== t.id) throw erro(409, `${a.carga.placa} passa por outra triagem`)
+  if (!mesmoDia(a.chegadaPrevista, new Date())) throw erro(409, `${a.carga.placa}: esta viagem é para ${a.chegadaPrevista.toLocaleDateString('pt-BR')}`)
+  if (a.status !== 'agendado') throw erro(409, `${a.carga.placa} ${ETAPA[a.status]}`)
+  const r = await prisma.agendamento.update({ where: { id: a.id }, data: { status: 'na_triagem', entradaTriagemEm: new Date() }, omit: { polyline: true }, include: comDetalhes })
+  res.json(resumo(r))
+})
+
+pedidos.post('/triagem/agendamentos/:id/liberar', exige('triagem'), async (req, res) => {
+  const t = await triagemDo(req)
+  const a = await prisma.agendamento.findFirst({ where: { id: idDe(req), triagemId: t.id }, include: { carga: true } })
+  if (!a) throw erro(404, 'Viagem não encontrada nesta triagem')
+  if (a.status !== 'na_triagem') throw erro(409, `${a.carga.placa} ${ETAPA[a.status]}`)
+  await prisma.agendamento.update({ where: { id: a.id }, data: { status: 'liberado', liberadoTriagemEm: new Date() } })
+  res.json({ ok: true })
+})
+
+// Terminal lê o código (QR ou digitado): só entra quem a triagem liberou
+pedidos.post('/terminal/agendamentos/ler', exige('terminal'), async (req, res) => {
+  const t = await terminalDo(req)
+  const codigo = codigoDe(req.body)
+  const a = await prisma.agendamento.findUnique({ where: { codigoAcesso: codigo }, omit: { polyline: true }, include: comDetalhes })
+  if (!a) throw erro(404, `Código ${codigo} não encontrado`)
+  if (a.terminalId !== t.id) throw erro(409, `${a.carga.placa} é de outro terminal`)
+  if (a.status === 'agendado' || a.status === 'na_triagem') throw erro(409, `${a.carga.placa} ainda não foi liberado pela triagem`)
+  if (a.status !== 'liberado') throw erro(409, `${a.carga.placa} ${ETAPA[a.status]}`)
+  const r = await prisma.agendamento.update({ where: { id: a.id }, data: { status: 'no_terminal', chegadaTerminalEm: new Date() }, omit: { polyline: true }, include: comDetalhes })
+  res.json(resumo(r))
+})
+
+pedidos.post('/terminal/agendamentos/:id/concluir', exige('terminal'), async (req, res) => {
+  const t = await terminalDo(req)
+  const a = await prisma.agendamento.findFirst({ where: { id: idDe(req), terminalId: t.id }, include: { carga: true } })
+  if (!a) throw erro(404, 'Viagem não encontrada neste terminal')
+  if (a.status !== 'no_terminal') throw erro(409, `${a.carga.placa} ${ETAPA[a.status]}`)
+  await prisma.agendamento.update({ where: { id: a.id }, data: { status: 'concluido', concluidoEm: new Date() } })
+  res.json({ ok: true })
 })

@@ -20,8 +20,8 @@ model Terminal {
   pausaAte                  DateTime? // previsão de retomada; as janelas são empurradas para depois dela
   cotaDiaria                Int                  @default(40) // cotas/dia que o PORTO dá ao terminal (Carga Online: pela produtividade)
   endereco                  String               @default("")
-  triagemId                 Int? // pátio de triagem por onde passam os caminhões deste terminal (rota: origem → triagem → terminal)
-  triagem                   Triagem?             @relation(fields: [triagemId], references: [id], onDelete: SetNull)
+  triagemId                 Int // obrigatório: toda rota passa pelo pátio de triagem do terminal (exportação: origem → triagem → terminal; importação: o contrário)
+  triagem                   Triagem              @relation(fields: [triagemId], references: [id], onDelete: Restrict)
   organizacaoId             Int?                 @unique // cadastro aprovado pelo porto que gerou este terminal (login do terminal)
   organizacao               Organizacao?         @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
   navios                    Navio[]
@@ -33,18 +33,19 @@ model Terminal {
 
 // Pátio de triagem: o caminhão entra na cerca (raioKm), espera numa vaga e é chamado ao terminal.
 model Triagem {
-  id                      Int          @id @default(autoincrement())
+  id                      Int           @id @default(autoincrement())
   nome                    String
-  endereco                String       @default("")
+  endereco                String        @default("")
   lat                     Float
   lng                     Float
-  raioKm                  Float        @default(1)
-  vagasPatio              Int          @default(40)
-  atendimentosSimultaneos Int          @default(2) // vagas de atendimento (vem do cadastro da triagem)
-  estadoVagas             String       @default("[]") // JSON por vaga: disponivel | pausada | indisponivel
-  organizacaoId           Int?         @unique
-  organizacao             Organizacao? @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
+  raioKm                  Float         @default(1)
+  vagasPatio              Int           @default(40)
+  atendimentosSimultaneos Int           @default(2) // vagas de atendimento (vem do cadastro da triagem)
+  estadoVagas             String        @default("[]") // JSON por vaga: disponivel | pausada | indisponivel
+  organizacaoId           Int?          @unique
+  organizacao             Organizacao?  @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
   terminais               Terminal[]
+  agendamentos            Agendamento[]
 }
 
 // Dona dos caminhões. O porto cadastra; apagar leva junto os caminhões (cascade) e as cotas voltam ao pool.
@@ -340,23 +341,31 @@ model AlertaVia {
 // Cada volta de um caminhão do pedido, já com placa e motorista: a rota calculada para o horário dela,
 // a janela de 1 h no terminal (que respeita a capacidade de descarga por hora), a saída e o código da guarita.
 model Agendamento {
-  id                Int      @id @default(autoincrement())
+  id                Int       @id @default(autoincrement())
   cargaId           Int
-  carga             Carga    @relation(fields: [cargaId], references: [id], onDelete: Cascade)
+  carga             Carga     @relation(fields: [cargaId], references: [id], onDelete: Cascade)
   volta             Int // 1, 2, 3…
   terminalId        Int
-  terminal          Terminal @relation(fields: [terminalId], references: [id], onDelete: Cascade)
+  terminal          Terminal  @relation(fields: [terminalId], references: [id], onDelete: Cascade)
   janelaInicio      DateTime
   janelaFim         DateTime
   chegadaPrevista   DateTime // no pátio de triagem do terminal
   saidaSugerida     DateTime
   distanciaKm       Float
   tempoMin          Float // com trânsito, quando o provedor tem
-  atrasoTransitoMin Float    @default(0)
+  atrasoTransitoMin Float     @default(0)
   provedor          String // tomtom | osrm | demo
-  polyline          String   @default("[]") // [lat, lng][]
-  codigoAcesso      String   @unique // código da guarita
-  criadoEm          DateTime @default(now())
+  triagemId         Int // a triagem por onde a volta passa (obrigatória)
+  triagem           Triagem   @relation(fields: [triagemId], references: [id], onDelete: Restrict)
+  // passagem pelos controles: agendado → na_triagem (QR lido) → liberado (triagem liberou) → no_terminal (QR lido no terminal) → concluido
+  status            String    @default("agendado")
+  entradaTriagemEm  DateTime?
+  liberadoTriagemEm DateTime?
+  chegadaTerminalEm DateTime?
+  concluidoEm       DateTime?
+  polyline          String    @default("[]") // [lat, lng][]
+  codigoAcesso      String    @unique // código da guarita
+  criadoEm          DateTime  @default(now())
 
   @@unique([cargaId, volta])
   @@index([terminalId, chegadaPrevista])
