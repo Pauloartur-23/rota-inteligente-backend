@@ -31,18 +31,18 @@ model Terminal {
 
 // Pátio de triagem: o caminhão entra na cerca (raioKm), espera numa vaga e é chamado ao terminal.
 model Triagem {
-  id            Int          @id @default(autoincrement())
-  nome          String
-  endereco      String       @default("")
-  lat           Float
-  lng           Float
-  raioKm        Float        @default(1)
-  vagasPatio    Int          @default(40)
-  atendimentosSimultaneos Int @default(2) // vagas de atendimento (vem do cadastro da triagem)
-  estadoVagas   String       @default("[]") // JSON por vaga: disponivel | pausada | indisponivel
-  organizacaoId Int?         @unique
-  organizacao   Organizacao? @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
-  terminais     Terminal[]
+  id                      Int          @id @default(autoincrement())
+  nome                    String
+  endereco                String       @default("")
+  lat                     Float
+  lng                     Float
+  raioKm                  Float        @default(1)
+  vagasPatio              Int          @default(40)
+  atendimentosSimultaneos Int          @default(2) // vagas de atendimento (vem do cadastro da triagem)
+  estadoVagas             String       @default("[]") // JSON por vaga: disponivel | pausada | indisponivel
+  organizacaoId           Int?         @unique
+  organizacao             Organizacao? @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
+  terminais               Terminal[]
 }
 
 // Dona dos caminhões. O porto cadastra; apagar leva junto os caminhões (cascade) e as cotas voltam ao pool.
@@ -275,7 +275,6 @@ model Atividade {
   criadoEm      DateTime    @default(now())
 }
 
-
 // Pedido de transporte do cliente. O operador abre pelo código e divide a carga em caminhões.
 // shortcut: enquanto a área do cliente não existe, alguns pedidos de demonstração são criados ao subir.
 model Pedido {
@@ -305,4 +304,15 @@ model Carga {
   toneladas   Float
   data        DateTime?
   criadoEm    DateTime  @default(now())
+}
+
+// Aviso que o motorista marca na estrada (trânsito, acidente, perigo). Some sozinho depois de 2 horas.
+model AlertaVia {
+  id         Int      @id @default(autoincrement())
+  tipo       String // transito | acidente | perigo
+  lat        Float
+  lng        Float
+  usuarioId  Int?
+  caminhaoId Int?
+  criadoEm   DateTime @default(now())
 }

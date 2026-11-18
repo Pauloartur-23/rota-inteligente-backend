@@ -7,13 +7,15 @@ import { relogio } from '../relogio'
 import { alertasDa, comparacaoSemSistema, pontual, rotaDa, situacaoDoMotorista, transportadoraDaOrg, viagensDa } from '../services/transportadoras'
 import { criarUsuarioComEmail, email, emailLivre, erro, exige, idDe, reenviarAcesso, texto } from './auth'
 
-// Área da transportadora. Permissões: a transportadora faz tudo; o operador vê tudo e atribui
-// motoristas às viagens, mas não cadastra, não apaga e não muda perfil nem frota.
+// Área da transportadora. Permissões: a transportadora faz tudo. O operador só adiciona: abre pedidos,
+// inclui caminhões, cadastra motoristas e põe motorista onde ainda não tem. Não apaga, não edita e não troca.
 export const transportadora = Router()
 
 const equipe = exige('transportadora', 'operador')
 const dona = exige('transportadora')
 const orgDe = (req: Request) => req.usuario!.organizacaoId!
+const ehOperador = (req: Request) => req.usuario!.perfil === 'operador'
+const SO_ADICIONA = 'O operador só adiciona: não apaga, não edita e não troca o que já foi atribuído'
 const anotar = (req: Request, descricao: string) =>
   prisma.atividade.create({ data: { organizacaoId: orgDe(req), usuarioNome: req.usuario!.nome, descricao } })
 
@@ -49,8 +51,9 @@ transportadora.get('/transportadora/equipe', equipe, async (req, res) => {
   )
 })
 
-transportadora.post('/transportadora/equipe', dona, async (req, res) => {
+transportadora.post('/transportadora/equipe', equipe, async (req, res) => {
   const { perfil, nome, email: e, ...resto } = membro.parse(req.body)
+  if (ehOperador(req) && perfil !== 'motorista') throw erro(403, 'O operador só cadastra motoristas')
   await emailLivre(e)
   const usuario = await criarUsuarioComEmail({ email: e, nome, perfil, organizacaoId: orgDe(req), dados: JSON.stringify(resto) })
   await anotar(req, `Cadastrou o ${perfil} ${nome}`)
@@ -79,10 +82,11 @@ transportadora.post('/transportadora/equipe/:id/reenviar', dona, async (req, res
 
 // Importação em lote (planilha CSV ou Excel lida no navegador): cada linha válida vira um acesso por email.
 // Linhas com erro voltam com o motivo e não impedem as outras.
-transportadora.post('/transportadora/equipe/importar', dona, async (req, res) => {
+transportadora.post('/transportadora/equipe/importar', equipe, async (req, res) => {
   const { perfil, linhas } = z
     .object({ perfil: z.enum(['motorista', 'operador']), linhas: z.array(z.record(z.string(), z.unknown())).min(1).max(200) })
     .parse(req.body)
+  if (ehOperador(req) && perfil !== 'motorista') throw erro(403, 'O operador só cadastra motoristas')
   const criados: string[] = []
   const erros: { linha: number; erro: string }[] = []
   for (const [i, linha] of linhas.entries()) {
@@ -119,6 +123,7 @@ transportadora.post('/transportadora/viagens/:id/motorista', equipe, async (req,
   const { motoristaId } = z.object({ motoristaId: z.number().int().positive().nullable() }).parse(req.body)
   const c = await prisma.caminhao.findFirst({ where: { id: idDe(req), transportadoraId: (await transportadoraDaOrg(orgDe(req))) ?? -1 } })
   if (!c) throw erro(404, 'Viagem não encontrada')
+  if (ehOperador(req) && (c.motoristaId || !motoristaId)) throw erro(403, SO_ADICIONA)
   const m = motoristaId ? await prisma.usuario.findFirst({ where: { id: motoristaId, organizacaoId: orgDe(req), perfil: 'motorista' } }) : null
   if (motoristaId && !m) throw erro(404, 'Motorista não encontrado')
   await prisma.$transaction([
@@ -271,7 +276,7 @@ transportadora.post('/transportadora/pedidos/:id/cargas', equipe, async (req, re
   res.status(201).json({ ok: true })
 })
 
-transportadora.delete('/transportadora/pedidos/:id/cargas/:cargaId', equipe, async (req, res) => {
+transportadora.delete('/transportadora/pedidos/:id/cargas/:cargaId', dona, async (req, res) => {
   const p = await pedidoDaOrg(req)
   const cargaId = z.coerce.number().int().positive().parse(req.params.cargaId)
   const r = await prisma.carga.deleteMany({ where: { id: cargaId, pedidoId: p.id } })
@@ -287,6 +292,7 @@ transportadora.patch('/transportadora/pedidos/:id/cargas/:cargaId', equipe, asyn
   const { motoristaId } = z.object({ motoristaId: z.number().int().positive().nullable() }).parse(req.body)
   const c = p.cargas.find((x) => x.id === cargaId)
   if (!c) throw erro(404, 'Caminhão não encontrado neste pedido')
+  if (ehOperador(req) && (c.motorista || !motoristaId)) throw erro(403, SO_ADICIONA)
   const m = motoristaId ? await prisma.usuario.findFirst({ where: { id: motoristaId, organizacaoId: orgDe(req), perfil: 'motorista' } }) : null
   if (motoristaId && !m) throw erro(404, 'Motorista não encontrado')
   await prisma.carga.update({ where: { id: c.id }, data: { motoristaId: m?.id ?? null } })

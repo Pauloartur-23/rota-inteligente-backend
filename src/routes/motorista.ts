@@ -1,4 +1,6 @@
 import { Router } from 'express'
+import { z } from 'zod'
+import { registrar } from '../eventos'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
 import { hojeAs } from '../util'
@@ -108,4 +110,36 @@ motorista.get('/motorista/cargas/:id', exige('motorista'), async (req, res) => {
     return
   }
   res.json(cargaPublica(c))
+})
+
+// ---------- Avisos na estrada (estilo Waze) ----------
+const TIPOS_VIA = { transito: 'Trânsito', acidente: 'Acidente', perigo: 'Perigo na pista' } as const
+const DURACAO_ALERTA_MS = 2 * 60 * 60_000
+
+// Qualquer pessoa logada vê os avisos das últimas 2 horas
+motorista.get('/alertas-via', exige(), async (_req, res) => {
+  const desde = new Date(Date.now() - DURACAO_ALERTA_MS)
+  const lista = await prisma.alertaVia.findMany({ where: { criadoEm: { gte: desde } }, orderBy: { id: 'desc' }, take: 200 })
+  res.json(lista.map((a) => ({ id: a.id, tipo: a.tipo, lat: a.lat, lng: a.lng, criadoEm: a.criadoEm, meu: a.usuarioId === _req.usuario!.id })))
+})
+
+// O motorista marca o ponto onde está; vira aviso para a transportadora dele também
+motorista.post('/motorista/alertas', exige('motorista'), async (req, res) => {
+  const { tipo, lat, lng } = z
+    .object({ tipo: z.enum(['transito', 'acidente', 'perigo']), lat: z.number().min(-34).max(6), lng: z.number().min(-74).max(-28) })
+    .parse(req.body)
+  const c = await prisma.caminhao.findFirst({ where: { motoristaId: req.usuario!.id }, orderBy: { id: 'desc' }, select: { id: true, placa: true } })
+  const a = await prisma.alertaVia.create({ data: { tipo, lat, lng, usuarioId: req.usuario!.id, caminhaoId: c?.id ?? null } })
+  await registrar('via', `${TIPOS_VIA[tipo]} avisado por ${req.usuario!.nome}${c ? ` (${c.placa})` : ''}.`, { caminhaoId: c?.id, alertaViaId: a.id })
+  res.status(201).json({ id: a.id })
+})
+
+// Tirar o próprio aviso (marcou errado ou já passou)
+motorista.delete('/motorista/alertas/:id', exige('motorista'), async (req, res) => {
+  const r = await prisma.alertaVia.deleteMany({ where: { id: Number(req.params.id) || 0, usuarioId: req.usuario!.id } })
+  if (!r.count) {
+    res.status(404).json({ erro: 'Aviso não encontrado' })
+    return
+  }
+  res.json({ ok: true })
 })
