@@ -1,25 +1,37 @@
-import { PATIO, PAUSA_PADRAO_MIN } from '../config'
+import { MIN_CARREGAMENTO, MIN_PATIO_DESCARGA, PAUSA_PADRAO_MIN, VIAGENS_MAX_CARROSSEL } from '../config'
 import { prisma } from '../db'
 import { registrar, sujo } from '../eventos'
 import { relogio } from '../relogio'
 import { addMin, diffMin, erroHttp, hhmm, novoCodigo } from '../util'
-import { capacidadeDoPeriodo, dividirCotas, ordemDasCotas, saldoCaminhoes } from './cotas'
+import { capacidadeDoPeriodo, dividirCotas, ordemDasCotas, proximoCaminhao, saldoCaminhoes } from './cotas'
 import { escalonar } from './escalonamento'
-import { calcularRota, type RotaCalculada } from './routing'
+import { calcularRota, type RotaCalculada, triagemDo } from './routing'
 
 /** Gera as cotas do período do terminal e as entrega aos caminhões da fila de cada empresa (FIFO por ordemFila). */
 export async function gerarCotasDoTerminal(terminalId: number) {
-  const t = await prisma.terminal.findUniqueOrThrow({ where: { id: terminalId }, include: { navios: { include: { participacoes: true } } } })
+  const t = await prisma.terminal.findUniqueOrThrow({
+    where: { id: terminalId },
+    include: { navios: { include: { participacoes: true } }, cotasTransportadoras: true },
+  })
   const navios = t.navios.filter((n) => n.status !== 'concluido').sort((a, b) => +a.previsaoAtracacao - +b.previsaoAtracacao)
   const divisao = dividirCotas(
-    capacidadeDoPeriodo(t),
+    // o terminal nunca passa da cota diária que o porto deu a ele
+    Math.min(capacidadeDoPeriodo(t), t.cotaDiaria),
     navios.flatMap((n, prioridade) =>
       n.participacoes.map((p) => ({ navioId: n.id, empresaId: p.empresaId, saldo: saldoCaminhoes(p.toneladasNoNavio, p.toneladasJaNoArmazem), prioridade })),
     ),
   )
-  const fila = new Map<number, number[]>()
+  const fila = new Map<number, { id: number; transportadoraId: number | null }[]>()
   for (const c of await prisma.caminhao.findMany({ where: { terminalId, status: 'na_fila_empresa' }, orderBy: [{ ordemFila: 'asc' }, { id: 'asc' }] }))
-    fila.set(c.empresaId, [...(fila.get(c.empresaId) ?? []), c.id])
+    fila.set(c.empresaId, [...(fila.get(c.empresaId) ?? []), c])
+  const restante = new Map(t.cotasTransportadoras.map((d) => [d.transportadoraId, d.quantidade]))
+  // Carrossel: sem caminhão livre na fila da empresa, a cota vai para o caminhão em carrossel com menos viagens
+  const carrosseis = new Map<number, { id: number; transportadoraId: number | null; viagens: number }[]>()
+  for (const c of await prisma.caminhao.findMany({
+    where: { terminalId, carrossel: true, status: { notIn: ['concluido', 'perdeu_vaga'] } },
+    include: { _count: { select: { cotas: { where: { status: { in: ['atribuida', 'usada'] } } } } } },
+  }))
+    carrosseis.set(c.empresaId, [...(carrosseis.get(c.empresaId) ?? []), { id: c.id, transportadoraId: c.transportadoraId, viagens: c._count.cotas }])
 
   const usados = new Set((await prisma.cota.findMany({ select: { codigoAcesso: true } })).map((c) => c.codigoAcesso))
   const codigo = () => {
@@ -32,16 +44,46 @@ export async function gerarCotasDoTerminal(terminalId: number) {
   const ops = []
   // Criadas na ordem de escalonamento: o replanejamento mantém essa ordem pelo id.
   for (const c of ordemDasCotas(divisao)) {
-    const caminhaoId = fila.get(c.empresaId)?.shift()
+    let cam: { id: number; transportadoraId: number | null } | undefined = proximoCaminhao(fila.get(c.empresaId) ?? [], restante)
+    const livre = !!cam
+    if (!cam) {
+      const cands = (carrosseis.get(c.empresaId) ?? []).filter((x) => x.viagens < VIAGENS_MAX_CARROSSEL).sort((a, b) => a.viagens - b.viagens || a.id - b.id)
+      cam = proximoCaminhao(cands, restante)
+    }
+    const caminhaoId = cam?.id
+    const doCarrossel = carrosseis.get(c.empresaId)?.find((x) => x.id === caminhaoId)
+    if (doCarrossel) doCarrossel.viagens++
     ops.push(
       prisma.cota.create({
         data: { navioId: c.navioId, empresaId: c.empresaId, caminhaoId, janelaInicio: agora, janelaFim: agora, codigoAcesso: codigo(), status: caminhaoId ? 'atribuida' : 'disponivel' },
       }),
     )
-    if (caminhaoId) ops.push(prisma.caminhao.update({ where: { id: caminhaoId }, data: { status: 'liberado', statusDesde: agora } }))
+    if (caminhaoId && livre) ops.push(prisma.caminhao.update({ where: { id: caminhaoId }, data: { status: 'liberado', statusDesde: agora } }))
   }
   await prisma.$transaction(ops)
   return replanejar(terminalId, null)
+}
+
+// Já com uma viagem em andamento (a 1ª cota atribuída dele é fixa no replanejamento)
+const NA_VIAGEM = ['a_caminho', 'atrasado', 'no_patio', 'chamado', 'descarregando']
+
+/**
+ * Caminho triagem → garagem de cada transportadora, para a volta da última viagem do dia.
+ * Sem rota (provedor offline, sem garagem): fica vazio e o caminhão volta para a origem.
+ */
+async function caminhosParaGaragem(terminalId: number, triagem: { lat: number; lng: number }) {
+  const ts = await prisma.transportadora.findMany({ where: { lat: { not: null }, lng: { not: null }, caminhoes: { some: { terminalId } } } })
+  const ops = []
+  for (const tr of ts) {
+    let poly = ''
+    try {
+      poly = JSON.stringify((await calcularRota(triagem, { lat: tr.lat!, lng: tr.lng! }, relogio.agora())).polyline)
+    } catch {
+      // sem rota até a garagem: volta para a origem
+    }
+    ops.push(prisma.caminhao.updateMany({ where: { terminalId, transportadoraId: tr.id }, data: { garagemPolyline: poly } }))
+  }
+  return ops
 }
 
 /**
@@ -50,17 +92,33 @@ export async function gerarCotasDoTerminal(terminalId: number) {
  */
 export async function replanejar(terminalId: number, motivo: string | null) {
   const agora = relogio.agora()
-  const t = await prisma.terminal.findUniqueOrThrow({ where: { id: terminalId } })
+  const t = await prisma.terminal.findUniqueOrThrow({ where: { id: terminalId }, include: { triagem: true } })
+  const { triagem } = triagemDo(t) // a rota do caminhão vai até a triagem do terminal
   const inicio = t.status === 'pausado' ? (t.pausaAte && t.pausaAte > agora ? t.pausaAte : null) : agora
   const cotas = await prisma.cota.findMany({
     where: { navio: { terminalId }, status: { in: ['atribuida', 'disponivel', 'usada'] } },
     include: { caminhao: true },
     orderBy: [{ janelaInicio: 'asc' }, { id: 'asc' }],
   })
-  const pendentes = cotas.filter((c) => c.status !== 'usada' && (!c.caminhao || c.caminhao.status === 'liberado'))
+  // Fixa = a viagem que o caminhão já está fazendo (a 1ª atribuída dele, com ele na estrada ou no porto).
+  // Pendentes = o resto: cotas sem caminhão e as próximas viagens do carrossel, que se encaixam depois do ciclo.
+  const primeiraDe = new Map<number, number>()
+  for (const c of cotas) if (c.status === 'atribuida' && c.caminhaoId && !primeiraDe.has(c.caminhaoId)) primeiraDe.set(c.caminhaoId, c.id)
+  const fixa = (c: (typeof cotas)[number]) => !!c.caminhao && primeiraDe.get(c.caminhao.id) === c.id && NA_VIAGEM.includes(c.caminhao.status)
+  const pendentes = cotas.filter((c) => c.status !== 'usada' && !fixa(c))
   const ocupadas = new Map<number, number>()
   for (const c of cotas) if (!pendentes.includes(c)) ocupadas.set(+c.janelaInicio, (ocupadas.get(+c.janelaInicio) ?? 0) + 1)
   if (!inicio) return { alterados: 0 } // pausa sem previsão de retomada: as janelas ficam como estão
+
+  // Quando cada caminhão fica livre de novo: chegada da viagem anterior + pátio/descarga + volta + carregamento
+  const pronto = new Map<number, Date>()
+  const ciclo = (chegada: Date, viagemMin: number) => addMin(chegada, MIN_PATIO_DESCARGA + viagemMin + MIN_CARREGAMENTO)
+  for (const c of cotas) {
+    if (!c.caminhao) continue
+    if (fixa(c)) pronto.set(c.caminhao.id, ciclo(c.janelaInicio, c.caminhao.distanciaKm ? (c.caminhao.distanciaKm / 55) * 60 : 60))
+    else if (c.caminhao.status === 'retornando' && !pronto.has(c.caminhao.id))
+      pronto.set(c.caminhao.id, addMin(agora, (c.caminhao.distanciaKm / 55) * 60 + MIN_CARREGAMENTO)) // ainda voltando
+  }
 
   const rotas = new Map<number, RotaCalculada>()
   const pedidos = [
@@ -69,9 +127,10 @@ export async function replanejar(terminalId: number, motivo: string | null) {
       .filter((c) => c.caminhao)
       .map((c) => ({
         id: c.id,
+        pronto: () => pronto.get(c.caminhao!.id),
+        aoAgendar: (j: { chegada: Date; viagemMin: number }) => pronto.set(c.caminhao!.id, ciclo(j.chegada, j.viagemMin)),
         viagemMin: async (chegada: Date) => {
-          // shortcut: toda rota termina no pátio do Rocio Grande; com várias triagens, usar a triagem do caminhão como destino
-          const r = await calcularRota({ lat: c.caminhao!.origemLat, lng: c.caminhao!.origemLng }, PATIO, chegada)
+          const r = await calcularRota({ lat: c.caminhao!.origemLat, lng: c.caminhao!.origemLng }, triagem, chegada)
           rotas.set(c.id, r) // a última chamada é a da janela escolhida
           return r.tempoComTransitoMin
         },
@@ -81,6 +140,7 @@ export async function replanejar(terminalId: number, motivo: string | null) {
   const janelas = await escalonar(pedidos, { agora, inicio, porHora: t.capacidadeDescargaPorHora, ocupadas })
 
   const ops = []
+  const rotaGravada = new Set<number>()
   const mudaram: { placa: string; antes: Date | null; depois: Date }[] = []
   for (const c of pendentes) {
     const j = janelas.get(c.id)
@@ -89,6 +149,9 @@ export async function replanejar(terminalId: number, motivo: string | null) {
     const saida = r ? j.saidaSugerida : null
     ops.push(prisma.cota.update({ where: { id: c.id }, data: { janelaInicio: j.inicio, janelaFim: j.fim, horaSaidaSugerida: saida } }))
     if (!c.caminhao || !r || !saida) continue
+    if (c.caminhao.status !== 'liberado' && c.caminhao.status !== 'na_fila_empresa') continue // na estrada: a rota da ida fica como está
+    if (rotaGravada.has(c.caminhao.id)) continue // carrossel: a rota gravada é a da próxima viagem
+    rotaGravada.add(c.caminhao.id)
     if (!c.horaSaidaSugerida || Math.abs(diffMin(saida, c.horaSaidaSugerida)) > 5) mudaram.push({ placa: c.caminhao.placa, antes: c.horaSaidaSugerida, depois: saida })
     const dados = {
       provedor: r.provedor,
@@ -105,12 +168,13 @@ export async function replanejar(terminalId: number, motivo: string | null) {
     ops.push(prisma.rota.upsert({ where: { caminhaoId: c.caminhao.id }, create: { caminhaoId: c.caminhao.id, ...dados }, update: dados }))
     ops.push(prisma.caminhao.update({ where: { id: c.caminhao.id }, data: { distanciaKm: r.distanciaKm } }))
   }
+  ops.push(...(await caminhosParaGaragem(terminalId, triagem)))
   await prisma.$transaction(ops)
   sujo.rotas = true
 
   const primeira = mudaram.map((m) => m.depois).sort((a, b) => +a - +b)[0]
   if (!motivo) {
-    await registrar('plano', `Cotas geradas: ${janelas.size} cotas, ${rotas.size} caminhões liberados.${primeira ? ` Primeira saída às ${hhmm(primeira)}.` : ''}`, { terminalId })
+    await registrar('plano', `Cotas geradas: ${janelas.size} cotas, ${new Set(pendentes.filter((c) => rotas.has(c.id)).map((c) => c.caminhaoId)).size} caminhões liberados.${primeira ? ` Primeira saída às ${hhmm(primeira)}.` : ''}`, { terminalId })
   } else if (mudaram.length) {
     const ex = mudaram[0]
     const n = mudaram.length

@@ -5,6 +5,10 @@ export type Pedido = {
   id: number
   /** Minutos de viagem (com trânsito) para chegar no início da janela `chegada`. */
   viagemMin: (chegada: Date) => number | Promise<number>
+  /** Carrossel: o caminhão só pode sair depois disto (volta da viagem anterior + carregamento). */
+  pronto?: () => Date | undefined
+  /** Chamado ao escolher a janela (o carrossel encadeia a próxima viagem do mesmo caminhão nesta). */
+  aoAgendar?: (j: Janela) => void
 }
 
 export type Janela = { inicio: Date; fim: Date; chegada: Date; saidaSugerida: Date; viagemMin: number }
@@ -31,9 +35,12 @@ export async function escalonar(
       const viagemMin = await p.viagemMin(chegada)
       // minuto cheio: "Saia às 08:36" na tela é o mesmo minuto em que o caminhão sai na simulação
       const saidaSugerida = new Date(Math.floor(+addMin(chegada, -(viagemMin + MARGEM_SAIDA_MIN)) / MIN) * MIN)
-      if (saidaSugerida < o.agora) continue
+      const pronto = p.pronto?.()
+      if (saidaSugerida < o.agora || (pronto && saidaSugerida < pronto)) continue
       ocupadas.set(w.getTime(), usadas + 1)
-      res.set(p.id, { inicio: w, fim: addMin(w, 60), chegada, saidaSugerida, viagemMin })
+      const j = { inicio: w, fim: addMin(w, 60), chegada, saidaSugerida, viagemMin }
+      res.set(p.id, j)
+      p.aoAgendar?.(j)
       break
     }
   }

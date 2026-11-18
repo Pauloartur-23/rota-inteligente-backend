@@ -1,13 +1,17 @@
-// Laço principal: 1 s real = 1 min simulado no "play". Lê o banco, roda o motor e grava só o que mudou.
+// Laço principal: MS_POR_MINUTO real (2 s) = 1 min simulado no "play". Lê o banco, roda o motor e grava só o que mudou.
 import { prisma } from './db'
 import { emitir, registrar, sujo } from './eventos'
 import { relogio } from './relogio'
 import { seed } from './seed'
-import { caminhoPatioTerminal } from './services/routing'
-import { type CaminhaoM, lerVagas, type Mundo, passo, type RotaM, type Saida, type TerminalM, type TriagemM } from './sim/motor'
+import { MS_POR_MINUTO } from './config'
+import { triagemDo } from './services/routing'
+import { lerVagas } from './sim/motor'
+import { type CaminhaoM, type Mundo, passo, type RotaM, type Saida, type TerminalM } from './sim/motor'
 import { acumulado, addMin, diffMin, type LatLng } from './util'
 
 const FIM_DO_DIA_H = 18
+// Status de quem ainda tem algo a fazer hoje (com cota e sem ter concluído)
+const ATIVOS = ['liberado', 'a_caminho', 'atrasado', 'no_patio', 'chamado', 'descarregando']
 
 let fila: Promise<unknown> = Promise.resolve()
 /** Executa em série: o laço e as ações da API nunca mexem no estado ao mesmo tempo. */
@@ -34,12 +38,18 @@ function lerRota(r: { id: number; calculadaEm: Date; polyline: string; tempoComT
   return rota
 }
 
+const garagens = new Map<string, LatLng[] | null>()
+const lerGaragem = (json: string) => {
+  if (!garagens.has(json)) garagens.set(json, json ? (JSON.parse(json) as LatLng[]) : null)
+  return garagens.get(json)!
+}
+
 export async function carregarMundo(): Promise<Mundo> {
-  const [terminais, triagens, caminhoes] = await Promise.all([
-    prisma.terminal.findMany(),
-    prisma.triagem.findMany(),
+  const [terminais, caminhoes] = await Promise.all([
+    prisma.terminal.findMany({ include: { triagem: true } }),
     prisma.caminhao.findMany({
-      include: { rota: true, cotas: { where: { status: { in: ['atribuida', 'usada'] } }, orderBy: { id: 'desc' }, take: 1 } },
+      // todas as cotas do dia (carrossel: várias), pela janela
+      include: { rota: true, cotas: { where: { status: { in: ['atribuida', 'usada', 'expirada'] } }, orderBy: [{ janelaInicio: 'asc' }, { id: 'asc' }] } },
       orderBy: { id: 'asc' },
     }),
   ])
@@ -47,18 +57,32 @@ export async function carregarMundo(): Promise<Mundo> {
     terminais: new Map(
       terminais.map((t): [number, TerminalM] => [
         t.id,
-        { id: t.id, nome: t.nome, lat: t.lat, lng: t.lng, status: t.status, motivoPausa: t.motivoPausa, pausaAte: t.pausaAte, capacidadeDescargaPorHora: t.capacidadeDescargaPorHora },
+        {
+          id: t.id,
+          nome: t.nome,
+          lat: t.lat,
+          lng: t.lng,
+          status: t.status,
+          motivoPausa: t.motivoPausa,
+          pausaAte: t.pausaAte,
+          capacidadeDescargaPorHora: t.capacidadeDescargaPorHora,
+          ...((d) => ({
+            ...d,
+            triagem: { ...d.triagem, id: t.triagem?.id ?? null, vagas: t.triagem ? lerVagas(t.triagem.estadoVagas, t.triagem.atendimentosSimultaneos) : [] },
+          }))(triagemDo(t)),
+        },
       ]),
     ),
-    triagens: new Map(triagens.map((t): [number, TriagemM] => [t.id, { ...t, vagas: lerVagas(t.estadoVagas, t.atendimentosSimultaneos) }])),
-    caminhoes: caminhoes.map(({ rota, cotas, ...c }): CaminhaoM => ({
-      ...c,
-      cota: cotas[0]
-        ? { id: cotas[0].id, navioId: cotas[0].navioId, janelaInicio: cotas[0].janelaInicio, janelaFim: cotas[0].janelaFim, horaSaidaSugerida: cotas[0].horaSaidaSugerida, status: cotas[0].status }
-        : null,
-      rota: rota ? lerRota(rota) : null,
-    })),
-    patioTerminal: caminhoPatioTerminal(),
+    caminhoes: caminhoes.map(({ rota, cotas, garagemPolyline, ...c }): CaminhaoM => {
+      const lista = cotas.map((x) => ({ id: x.id, navioId: x.navioId, janelaInicio: x.janelaInicio, janelaFim: x.janelaFim, horaSaidaSugerida: x.horaSaidaSugerida, status: x.status }))
+      return {
+        ...c,
+        cotas: lista,
+        cota: lista.find((x) => x.status === 'atribuida') ?? lista[lista.length - 1] ?? null,
+        rota: rota ? lerRota(rota) : null,
+        garagem: lerGaragem(garagemPolyline),
+      }
+    }),
   }
 }
 
@@ -69,7 +93,7 @@ const fotoT = (t: TerminalM) => JSON.stringify([t.status, t.motivoPausa, t.pausa
 function fotografar(m: Mundo) {
   return {
     caminhoes: new Map(m.caminhoes.map((c) => [c.id, fotoC(c)])),
-    cotas: new Map(m.caminhoes.flatMap((c) => (c.cota ? [[c.cota.id, c.cota.status] as const] : []))),
+    cotas: new Map(m.caminhoes.flatMap((c) => c.cotas.map((x) => [x.id, x.status] as const))),
     terminais: new Map([...m.terminais.values()].map((t) => [t.id, fotoT(t)])),
   }
 }
@@ -96,7 +120,7 @@ async function salvar(m: Mundo, antes: ReturnType<typeof fotografar>, s: Saida) 
         }),
       )
     }
-    if (c.cota && antes.cotas.get(c.cota.id) !== c.cota.status) ops.push(prisma.cota.update({ where: { id: c.cota.id }, data: { status: c.cota.status } }))
+    for (const x of c.cotas) if (antes.cotas.get(x.id) !== x.status) ops.push(prisma.cota.update({ where: { id: x.id }, data: { status: x.status } }))
   }
   for (const t of m.terminais.values()) {
     if (antes.terminais.get(t.id) !== fotoT(t)) {
@@ -121,7 +145,8 @@ export function estadoDinamico(m: Mundo) {
   const r = {
     agora: relogio.agora(),
     terminais: [...m.terminais.values()].map(({ id, status, motivoPausa, pausaAte }) => ({ id, status, motivoPausa, pausaAte })),
-    triagens: [...m.triagens.values()].map(({ id, vagas }) => ({ id, vagas })),
+    // vagas de cada triagem (terminais que dividem a triagem repetem a mesma: fica a última)
+    triagens: [...new Map([...m.terminais.values()].flatMap((t) => (t.triagem.id ? [[t.triagem.id, { id: t.triagem.id, vagas: t.triagem.vagas }] as const] : []))).values()],
     caminhoes: m.caminhoes.map((c) => ({
       id: c.id,
       status: c.status,
@@ -168,8 +193,11 @@ export function iniciarLaco() {
     emSerie(async () => {
       if (relogio.rodando && !relogio.emTempoReal) relogio.avancar(1)
       await sincronizar()
-      // Sem controles na tela: às 18h o dia simulado acaba e recomeça às 08:00 (a demonstração nunca para)
-      if (relogio.agora().getHours() >= FIM_DO_DIA_H) {
+      // Sem controles na tela: o dia recomeça às 08:00 às 18h ou assim que ninguém mais tem o que fazer
+      // (todas as cotas do dia usadas): o mapa nunca fica parado. Antes das 09:00 não, para não reiniciar em laço.
+      const h = relogio.agora().getHours()
+      const acabou = h >= 9 && !(await prisma.caminhao.count({ where: { status: { in: ATIVOS } } }))
+      if (h >= FIM_DO_DIA_H || acabou) {
         await seed()
         reiniciarSimulacao()
         relogio.play()
@@ -178,5 +206,5 @@ export function iniciarLaco() {
     })
       .catch((e) => console.error('[laço]', e))
       .finally(() => (ocupado = false))
-  }, 1000)
+  }, MS_POR_MINUTO)
 }

@@ -13,20 +13,30 @@ cp .env.example .env              # opcional: TOMTOM_API_KEY
 npm run seed                      # cria o banco SQLite (prisma/dev.db) e os dados de exemplo
 npm run dev                       # API e Socket.IO em http://localhost:3001
 ```
-O relógio simulado começa andando quando o servidor sobe (1 s real = 1 min simulado). Às 18h o dia recomeça às 08:00.
+O relógio simulado começa andando quando o servidor sobe (2 s reais = 1 min simulado, `MS_POR_MINUTO`). Às 18h o dia recomeça às 08:00.
 
 ## Scripts
 - `npm test`: testes (Vitest) de cotas, escalonamento, motor da simulação e fila "sem sistema"
 - `npm run gerar-rotas-demo`: recalcula `data/rotas-demo.json` pelo OSRM (precisa de internet); essas rotas são a reserva offline
 
 ## API
-- `GET /api/mapa/estado`: terminais, triagens, navios, empresas, caminhões, rotas e comparação "sem sistema"
+- `GET /api/mapa/estado`: terminais, navios, empresas, caminhões, rotas e comparação "sem sistema"
 - `POST /api/terminais/:id/pausar { motivo }` e `POST /api/terminais/:id/retomar`
-- `POST /api/triagens/:id/ler { codigo }`: lê o QR do motorista (código de acesso da cota) e põe o caminhão na primeira vaga livre
-- `POST /api/triagens/:id/liberar/:caminhaoId`: a triagem libera o caminhão em atendimento para o terminal (a vaga fica livre)
-- `POST /api/triagens/:id/vagas/:vaga { estado }`: `disponivel`, `pausada` ou `indisponivel` (vaga ocupada só volta a disponível depois de liberar o caminhão)
+- Triagem (perfil triagem da própria triagem, ou admin): `POST /api/triagens/:id/ler { codigo }` lê o QR do motorista (código de acesso da cota) e põe o caminhão na primeira vaga livre; `POST /api/triagens/:id/liberar/:caminhaoId` libera para o terminal; `POST /api/triagens/:id/vagas/:vaga { estado }` marca a vaga como `disponivel`, `pausada` ou `indisponivel`. Nada é automático: o terminal só chama quem a triagem liberou
+- Porto e terminal: `GET/POST/PUT/DELETE /api/transportadoras` (delete em cascata), `PUT /api/terminais/:id/cota-diaria`, `PUT /api/terminais/:id/distribuicao` e `GET /api/porto/painel`
+- Locais e rotas: `GET /api/locais`, `PUT /api/locais/:tipo/:id` (admin), `POST /api/rotas/trajeto { lat, lng, terminalId }` (origem → triagem → terminal) e `GET /api/geocode?q=`
 - `GET /api/transito/incidentes` e `GET /api/transito/tiles/:z/:x/:y`: TomTom, só com `TOMTOM_API_KEY`
 - Socket.IO: `state:update` (a cada minuto simulado) e `alerta`
+
+### Login e cadastro
+Perfis: `admin` (porto), `cliente`, `transportadora`, `terminal`, `triagem`, `operador` e `motorista`. As rotas protegidas pedem `Authorization: Bearer <token>`.
+
+- `POST /api/auth/cadastro`: a entidade pede cadastro com os dados do tipo dela (fica `pendente`)
+- `POST /api/auth/login { email, senha }` → `{ token, usuario }`; `GET /api/auth/eu`; `POST /api/auth/sair`
+- `GET /api/admin/cadastros?status=pendente`, `POST /api/admin/cadastros/:id/aprovar` e `/recusar { motivo }` (admin). Ao aprovar, login e senha gerada vão por email
+- `GET` e `POST /api/transportadora/equipe` (transportadora): cadastra operadores e motoristas, que também recebem login e senha por email
+
+O primeiro admin é criado ao subir o servidor (`ADMIN_EMAIL` e `ADMIN_SENHA` no `.env`; sem senha, uma é gerada e mostrada no console). Os emails saem pela API da Brevo (`BREVO_API_KEY` e `EMAIL_REMETENTE`, um remetente verificado na Brevo); sem a chave, aparecem só no console do servidor. O mapa ainda é público.
 
 ## Documentos
 - `docs/PROMPT.md`: especificação completa do hackathon
