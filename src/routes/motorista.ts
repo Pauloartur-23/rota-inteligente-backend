@@ -4,6 +4,7 @@ import { registrar } from '../eventos'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
 import { hojeAs } from '../util'
+import { filaDoTerminal } from '../services/agenda'
 import { exige } from './auth'
 
 // Tela do motorista: só a viagem do caminhão atribuído a ele, o código da guarita e os avisos dela.
@@ -89,12 +90,14 @@ motorista.get('/motorista/viagem', exige('motorista'), async (req, res) => {
 })
 
 // Próximas viagens do motorista: as cargas de pedidos em que o operador o designou
+type Agenda = { id: number; volta: number; terminalId: number; janelaInicio: Date; janelaFim: Date; chegadaPrevista: Date; saidaSugerida: Date; distanciaKm: number; tempoMin: number; atrasoTransitoMin: number; provedor: string; codigoAcesso: string; polyline?: string }
 type CargaDoPedido = {
   id: number
   placa: string
   toneladas: number
   voltas: number
   data: Date | null
+  agendamentos: Agenda[]
   pedido: {
     codigo: string | null
     cliente: string
@@ -110,7 +113,11 @@ type CargaDoPedido = {
 }
 // Horário de cada volta (a cada horasPorVolta) e o lugar na fila do pedido: por enquanto, a ordem de saída
 // dos caminhões do pedido. shortcut: a fila real (com as outras transportadoras e o terminal) entra depois.
-const cargaPublica = ({ pedido: { cargas, terminal, horasPorVolta, ...pedido }, ...c }: CargaDoPedido) => ({
+const cargaPublica = async ({ pedido: { cargas, terminal, horasPorVolta, ...pedido }, agendamentos, ...c }: CargaDoPedido, comRota = false) => ({
+  // cada volta com a rota calculada, a janela, a saída, o código da guarita e o lugar exato na fila do terminal
+  agenda: await Promise.all(
+    agendamentos.map(async ({ polyline, ...a }) => ({ ...a, fila: await filaDoTerminal(a), ...(comRota && polyline ? { rota: JSON.parse(polyline) as [number, number][] } : {}) })),
+  ),
   id: c.id,
   placa: c.placa,
   toneladas: c.toneladas,
@@ -135,11 +142,12 @@ const incluirPedido = {
       cargas: { select: { id: true }, orderBy: [{ data: 'asc' as const }, { id: 'asc' as const }] },
     },
   },
+  agendamentos: { orderBy: { volta: 'asc' as const } },
 }
 
 motorista.get('/motorista/cargas', exige('motorista'), async (req, res) => {
   const cargas = await prisma.carga.findMany({ where: { motoristaId: req.usuario!.id }, orderBy: [{ data: 'asc' }, { id: 'asc' }], include: incluirPedido })
-  res.json(cargas.map(cargaPublica))
+  res.json(await Promise.all(cargas.map((c) => cargaPublica(c))))
 })
 
 motorista.get('/motorista/cargas/:id', exige('motorista'), async (req, res) => {
@@ -148,7 +156,7 @@ motorista.get('/motorista/cargas/:id', exige('motorista'), async (req, res) => {
     res.status(404).json({ erro: 'Viagem não encontrada' })
     return
   }
-  res.json(cargaPublica(c))
+  res.json(await cargaPublica(c, true))
 })
 
 // ---------- Avisos na estrada (estilo Waze) ----------

@@ -4,6 +4,7 @@ import { membro } from '../auth/documentos'
 import { enviarEmail } from '../auth/email'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
+import { agendarCarga, filaDoTerminal } from '../services/agenda'
 import { alertasDa, comparacaoSemSistema, pontual, rotaDa, situacaoDoMotorista, transportadoraDaOrg, viagensDa } from '../services/transportadoras'
 import { criarUsuarioComEmail, email, emailLivre, erro, exige, idDe, reenviarAcesso, texto } from './auth'
 
@@ -15,6 +16,14 @@ const equipe = exige('transportadora', 'operador')
 const dona = exige('transportadora')
 const orgDe = (req: Request) => req.usuario!.organizacaoId!
 const ehOperador = (req: Request) => req.usuario!.perfil === 'operador'
+/** Com placa e motorista, o caminhão ganha rota, janela e fila de cada volta. Se o cálculo falhar, a carga fica salva e o aviso volta. */
+async function agendar(cargaId: number) {
+  try {
+    return { agendadas: await agendarCarga(cargaId) }
+  } catch (e) {
+    return { agendadas: 0, aviso: (e as Error).message }
+  }
+}
 const SO_ADICIONA = 'O operador só adiciona: não apaga, não edita e não troca o que já foi atribuído'
 const anotar = (req: Request, descricao: string) =>
   prisma.atividade.create({ data: { organizacaoId: orgDe(req), usuarioNome: req.usuario!.nome, descricao } })
@@ -231,7 +240,10 @@ const pedidoDaOrg = async (req: Request) => {
   const p = await prisma.pedido.findFirst({
     where: { id: idDe(req), transportadoraId: orgDe(req), ...doOperador(req) },
     include: {
-      cargas: { orderBy: [{ data: 'asc' }, { id: 'asc' }], include: { motorista: { select: { id: true, nome: true } } } },
+      cargas: {
+        orderBy: [{ data: 'asc' }, { id: 'asc' }],
+        include: { motorista: { select: { id: true, nome: true } }, agendamentos: { orderBy: { volta: 'asc' }, omit: { polyline: true } } },
+      },
       operador: { select: { id: true, nome: true } },
       terminal: { select: { nome: true } },
     },
@@ -268,7 +280,11 @@ transportadora.post('/transportadora/pedidos/abrir', equipe, async (req, res) =>
 
 transportadora.get('/transportadora/pedidos/:id', equipe, async (req, res) => {
   const p = await pedidoDaOrg(req)
-  res.json({ ...p, terminal: p.terminal?.nome ?? null, ...resumoPedido(p) })
+  // lugar de cada volta na fila do terminal (no dia da chegada)
+  const cargas = await Promise.all(
+    p.cargas.map(async (c) => ({ ...c, agendamentos: await Promise.all(c.agendamentos.map(async (a) => ({ ...a, fila: await filaDoTerminal(a) }))) })),
+  )
+  res.json({ ...p, cargas, terminal: p.terminal?.nome ?? null, ...resumoPedido(p) })
 })
 
 // A transportadora designa o operador que cuida do pedido
@@ -329,9 +345,10 @@ transportadora.post('/transportadora/pedidos/:id/cargas', equipe, async (req, re
   if (c.motoristaId && !(await prisma.usuario.findFirst({ where: { id: c.motoristaId, organizacaoId: orgDe(req), perfil: 'motorista' } })))
     throw erro(404, 'Motorista não encontrado')
   const quando = c.data ? new Date(c.data.length === 10 ? c.data + 'T12:00:00' : c.data) : null
-  await prisma.carga.create({ data: { pedidoId: p.id, placa: c.placa, motoristaId: c.motoristaId, toneladas: c.toneladas, voltas: c.voltas, data: quando } })
+  const nova = await prisma.carga.create({ data: { pedidoId: p.id, placa: c.placa, motoristaId: c.motoristaId, toneladas: c.toneladas, voltas: c.voltas, data: quando } })
+  const agenda = await agendar(nova.id)
   await anotar(req, `Dividiu ${c.toneladas} t do pedido ${p.codigo} no caminhão ${c.placa}`)
-  res.status(201).json({ ok: true })
+  res.status(201).json({ ok: true, ...agenda })
 })
 
 transportadora.delete('/transportadora/pedidos/:id/cargas/:cargaId', dona, async (req, res) => {
@@ -365,7 +382,7 @@ transportadora.patch('/transportadora/pedidos/:id/cargas/:cargaId', equipe, asyn
   if (corpo.placa !== undefined) await anotar(req, `Pôs o caminhão ${placa} no pedido ${p.codigo}`)
   if (corpo.motoristaId !== undefined)
     await anotar(req, m ? `Pôs ${m.nome} no caminhão ${placa || 'sem placa'} do pedido ${p.codigo}` : `Tirou o motorista do caminhão ${placa} do pedido ${p.codigo}`)
-  res.json({ ok: true })
+  res.json({ ok: true, ...(await agendar(c.id)) })
 })
 
 // Caminhões dos pedidos (todas as cargas), para o painel do operador achar os que estão sem motorista
