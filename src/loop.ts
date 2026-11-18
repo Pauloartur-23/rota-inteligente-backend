@@ -3,7 +3,7 @@ import { prisma } from './db'
 import { emitir, registrar, sujo } from './eventos'
 import { relogio } from './relogio'
 import { seed } from './seed'
-import { MS_POR_MINUTO } from './config'
+import { MS_POR_MINUTO, SIMULAR_TRIAGEM_MIN } from './config'
 import { triagemDo } from './services/routing'
 import { lerVagas } from './sim/motor'
 import { type CaminhaoM, type Mundo, passo, type RotaM, type Saida, type TerminalM } from './sim/motor'
@@ -179,7 +179,7 @@ export async function sincronizar() {
   const m = await carregarMundo()
   const antes = fotografar(m)
   const s: Saida = { eventos: [], concluidos: [] }
-  for (let i = 1; i <= Math.min(passos, 2 * 1440); i++) passo(m, addMin(simAte, i), s)
+  for (let i = 1; i <= Math.min(passos, 2 * 1440); i++) passo(m, addMin(simAte, i), s, { triagemAutomaticaMin: SIMULAR_TRIAGEM_MIN })
   simAte = addMin(simAte, passos)
   await salvar(m, antes, s)
   emitir('state:update', estadoDinamico(m))

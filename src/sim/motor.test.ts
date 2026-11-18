@@ -153,6 +153,23 @@ describe('vagas da triagem', () => {
   })
 })
 
+describe('triagem automática (SIMULAR_TRIAGEM)', () => {
+  it('quem espera no pátio além do limite é atendido sozinho, só em vaga disponível, e todos acabam descarregando', () => {
+    const m = mundo(4)
+    m.terminais.get(1)!.triagem.vagas = ['disponivel', 'pausada']
+    const s: Saida = { eventos: [], concluidos: [] }
+    const ocupadas: number[] = []
+    for (let i = 1; i <= 240; i++) {
+      passo(m, addMin(T0, i), s, { triagemAutomaticaMin: 10, atendimentoMin: 5 })
+      ocupadas.push(...m.caminhoes.filter((c) => c.status === 'em_triagem').map((c) => c.vagaTriagem!))
+      // chegam na cerca ~08:10: até 10 min no pátio ninguém entra sozinho (o QR ainda pode ser lido na tela)
+      if (i === 15) expect(m.caminhoes.every((c) => c.status === 'no_patio')).toBe(true)
+    }
+    expect(new Set(ocupadas)).toEqual(new Set([0])) // a vaga pausada nunca recebe
+    expect(s.concluidos).toHaveLength(4)
+  })
+})
+
 describe('volta e carrossel', () => {
   it('depois de descarregar volta pela estrada até a origem e estaciona', () => {
     const m = mundo(1)

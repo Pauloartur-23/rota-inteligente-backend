@@ -119,7 +119,10 @@ const accDe = (poly: LatLng[]) => {
   return accs.get(poly)!
 }
 
-export function passo(m: Mundo, agora: Date, s: Saida) {
+/** Só na simulação (SIMULAR_TRIAGEM): depois de quantos minutos no pátio a triagem atende sozinha, e quanto dura o atendimento. */
+export type OpcoesPasso = { triagemAutomaticaMin?: number; atendimentoMin?: number }
+
+export function passo(m: Mundo, agora: Date, s: Saida, op: OpcoesPasso = {}) {
   for (const t of m.terminais.values()) {
     if (t.status === 'pausado' && t.pausaAte && agora >= t.pausaAte) {
       t.status = 'operando'
@@ -199,6 +202,7 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
         }
       }
     }
+    if (op.triagemAutomaticaMin != null) triagemAutomatica(m, t, doTerminal, agora, op.triagemAutomaticaMin, op.atendimentoMin ?? 5)
     // Triagem → berço: quem a triagem liberou primeiro é chamado quando um berço libera (terminal pausado não chama ninguém).
     // A triagem não faz nada sozinha: o caminhão entra na vaga quando o QR é lido e sai quando o operador libera
     // (POST /triagens/:id/ler e /triagens/:id/liberar/:caminhaoId).
@@ -215,6 +219,33 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
   }
 
   arrumarParados(m)
+}
+
+/**
+ * Simulação sem operador: quem espera no pátio há `esperaMin` entra numa vaga disponível da triagem, e quem está em
+ * atendimento há `atendimentoMin` é liberado (triado). Quem acabou de chegar continua esperando o QR ser lido na tela.
+ */
+function triagemAutomatica(m: Mundo, t: TerminalM, doTerminal: CaminhaoM[], agora: Date, esperaMin: number, atendimentoMin: number) {
+  for (const c of doTerminal)
+    if (c.status === 'em_triagem' && c.statusDesde && diffMin(agora, c.statusDesde) >= atendimentoMin) {
+      mudar(c, 'triado', agora)
+      c.vagaTriagem = null
+    }
+  if (t.triagem.id == null) return
+  // vagas ocupadas por qualquer terminal que divide esta triagem
+  const daTriagem = new Set([...m.terminais.values()].filter((x) => x.triagem.id === t.triagem.id).map((x) => x.id))
+  const ocupadas = new Set(m.caminhoes.filter((c) => daTriagem.has(c.terminalId) && c.status === 'em_triagem').map((c) => c.vagaTriagem))
+  const livres = t.triagem.vagas.flatMap((e, i) => (e === 'disponivel' && !ocupadas.has(i) ? [i] : []))
+  const esperando = doTerminal
+    .filter((c) => c.status === 'no_patio' && c.statusDesde && diffMin(agora, c.statusDesde) >= esperaMin)
+    .sort((a, b) => +(a.statusDesde ?? 0) - +(b.statusDesde ?? 0) || a.id - b.id)
+  for (const c of esperando) {
+    const vaga = livres.shift()
+    if (vaga == null) break
+    mudar(c, 'em_triagem', agora)
+    c.vagaTriagem = vaga
+    c.progressoRota = 1
+  }
 }
 
 /** Quem está parado ocupa uma vaga: pátio da empresa, pátio de triagem, berço de descarga ou saída do terminal. */
