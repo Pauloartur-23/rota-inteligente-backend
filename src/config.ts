@@ -8,11 +8,9 @@ export const ROTAS_PROVEDOR = process.env.ROTAS_PROVEDOR?.trim() || '' // "demo"
 export const PATIO = { nome: 'Pátio de triagem – Rocio Grande', lat: -26.2725, lng: -48.6415 }
 export const RAIO_CERCA_KM = 2
 
-// Triagem: padrão até o cadastro da triagem definir quantos caminhões ela atende ao mesmo tempo
+// Triagem: padrão até o cadastro da triagem definir quantos caminhões ela atende ao mesmo tempo.
+// Só o operador libera o caminhão (botão "Liberar caminhão"); não há liberação automática.
 export const ATENDIMENTOS_TRIAGEM_PADRAO = 2
-// Simulação sem operador: a triagem libera sozinha depois disso; o botão "Liberar caminhão" libera na hora.
-// 2 atendimentos a cada 10 min = 12/h, acima dos 10/h do terminal: a triagem não vira o gargalo da demonstração.
-export const TRIAGEM_AUTO_MIN = 10
 
 export const HORAS_OPERACAO = 8
 export const TON_POR_CAMINHAO = 37

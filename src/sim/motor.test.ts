@@ -1,7 +1,7 @@
 import '../tz'
 import { describe, expect, it } from 'vitest'
-import { BERCOS_DESCARGA, PATIO, TRIAGEM_AUTO_MIN } from '../config'
-import { acumulado, addMin, hojeAs, type LatLng } from '../util'
+import { BERCOS_DESCARGA, PATIO } from '../config'
+import { acumulado, addMin, diffMin, hojeAs, type LatLng } from '../util'
 import { type CaminhaoM, type Mundo, passo, type Saida } from './motor'
 
 // Rota reta de 10 km ao norte do pátio até ele, 12 min de viagem
@@ -16,6 +16,7 @@ function mundo(n: number, terminal: Partial<Mundo['terminais'] extends Map<numbe
     empresaId: 1,
     terminalId: 1,
     triagemId: 1,
+    vagaTriagem: null,
     ordemFila: i + 1,
     capacidadeToneladas: 37,
     origemLat: poly[0][0],
@@ -33,8 +34,15 @@ function mundo(n: number, terminal: Partial<Mundo['terminais'] extends Map<numbe
     rota,
   }))
   const t = { id: 1, nome: 'T', lat: PATIO.lat + 0.03, lng: PATIO.lng, status: 'operando', motivoPausa: null, pausaAte: null, capacidadeDescargaPorHora: 10, ...terminal }
-  const triagem = { id: 1, nome: 'Triagem', lat: PATIO.lat, lng: PATIO.lng, raioKm: 2, atendimentosSimultaneos: atendimentos }
+  const triagem = { id: 1, nome: 'Triagem', lat: PATIO.lat, lng: PATIO.lng, raioKm: 2, vagas: Array(atendimentos).fill('disponivel') }
   return { terminais: new Map([[1, t]]), triagens: new Map([[1, triagem]]), caminhoes, patioTerminal: [[PATIO.lat, PATIO.lng], [t.lat, t.lng]] }
+}
+
+/** Operador da triagem: libera quem está em atendimento há `apos` min (o que POST /triagens/:id/liberar faz no banco). */
+const operador = (apos = 10) => (m: Mundo, agora: Date) => {
+  for (const c of m.caminhoes) {
+    if (c.status === 'em_triagem' && c.statusDesde && diffMin(agora, c.statusDesde) >= apos) Object.assign(c, { status: 'triado', statusDesde: agora, vagaTriagem: null })
+  }
 }
 
 function rodar(m: Mundo, minutos: number, aCada?: (m: Mundo, agora: Date) => void, desde = 0) {
@@ -51,7 +59,8 @@ describe('motor da simulação', () => {
   it('sai na hora, entra na cerca, passa pela triagem, espera berço livre e conclui atualizando a carga', () => {
     const m = mundo(5)
     const vistos = new Set<string>()
-    const s = rodar(m, 180, (m) => {
+    const s = rodar(m, 180, (m, agora) => {
+      operador()(m, agora)
       m.caminhoes.forEach((c) => vistos.add(c.status))
       const ocupados = m.caminhoes.filter((c) => c.status === 'chamado' || c.status === 'descarregando').length
       expect(ocupados).toBeLessThanOrEqual(BERCOS_DESCARGA)
@@ -73,9 +82,9 @@ describe('motor da simulação', () => {
 
   it('o pátio escoa na capacidade do terminal (10 caminhões/h)', () => {
     const m = mundo(10)
-    rodar(m, 60) // chegam juntos às ~08:12; a triagem (12/h) entrega ao terminal, que escoa 10/h
+    rodar(m, 60, operador()) // chegam juntos às ~08:12; a triagem (12/h) entrega ao terminal, que escoa 10/h
     expect(m.caminhoes.filter((c) => c.status === 'concluido').length).toBeLessThan(10)
-    rodar(m, 30, undefined, 60)
+    rodar(m, 30, operador(), 60)
     expect(m.caminhoes.every((c) => c.status === 'concluido')).toBe(true)
   })
 
@@ -88,22 +97,23 @@ describe('motor da simulação', () => {
     expect(s.eventos.map((e) => e.tipo)).toContain('retomada')
   })
 
-  it('a triagem atende só N ao mesmo tempo; liberar abre a vaga para o próximo da fila', () => {
-    const m = mundo(3, {}, 1)
-    rodar(m, 13) // todos chegam juntos (~08:12)
-    const status = () => m.caminhoes.map((c) => c.status).sort()
-    expect(status()).toEqual(['em_triagem', 'no_patio', 'no_patio'])
-    // operador aperta "Liberar caminhão" (o que POST /api/triagens/:id/liberar/:caminhaoId faz no banco)
-    const atendido = m.caminhoes.find((c) => c.status === 'em_triagem')!
-    atendido.status = 'triado'
-    atendido.statusDesde = addMin(T0, 13)
-    rodar(m, 1, undefined, 13)
-    expect(m.caminhoes.filter((c) => c.status === 'em_triagem')).toHaveLength(1)
-    expect(atendido.status).not.toBe('em_triagem')
-    // sem operador, a simulação libera sozinha depois de TRIAGEM_AUTO_MIN
-    const proximo = m.caminhoes.find((c) => c.status === 'em_triagem')!
-    rodar(m, TRIAGEM_AUTO_MIN, undefined, 14)
-    expect(proximo.status).not.toBe('em_triagem')
+  it('só o operador libera; vaga pausada ou indisponível não recebe caminhão', () => {
+    const m = mundo(4, {}, 3)
+    const tr = m.triagens.get(1)!
+    tr.vagas = ['disponivel', 'pausada', 'indisponivel']
+    rodar(m, 60) // todos chegam (~08:12) e ninguém libera
+    const atendidos = m.caminhoes.filter((c) => c.status === 'em_triagem')
+    expect(atendidos.map((c) => c.vagaTriagem)).toEqual([0]) // só a vaga disponível recebe, e fica ocupada
+    expect(m.caminhoes.filter((c) => c.status === 'no_patio')).toHaveLength(3)
+    // a vaga pausada volta a atender: o próximo da fila entra nela
+    tr.vagas[1] = 'disponivel'
+    rodar(m, 1, undefined, 60)
+    expect(m.caminhoes.filter((c) => c.status === 'em_triagem').map((c) => c.vagaTriagem).sort()).toEqual([0, 1])
+    // liberar abre a vaga para o próximo
+    operador(0)(m, addMin(T0, 61))
+    rodar(m, 1, undefined, 61)
+    expect(m.caminhoes.filter((c) => ['triado', 'chamado'].includes(c.status)).length).toBe(2) // berço livre: já chamados
+    expect(m.caminhoes.filter((c) => c.status === 'em_triagem').map((c) => c.vagaTriagem).sort()).toEqual([0, 1])
   })
 
   it('quem não chega até 60 min depois da janela perde a vaga', () => {

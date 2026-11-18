@@ -2,6 +2,7 @@ import { PATIO, RAIO_CERCA_KM } from '../config'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
 import { hojeAs, type LatLng } from '../util'
+import { lerVagas } from '../sim/motor'
 import { calcularRota, linhaBr280, provedorAtivo } from './routing'
 import { filaSemSistema } from './semSistema'
 
@@ -60,7 +61,7 @@ export async function estadoDoMapa() {
       capacidadeDescargaPorHora: t.capacidadeDescargaPorHora,
       vagasPatio: t.vagasPatio,
     })),
-    triagens,
+    triagens: triagens.map(({ estadoVagas, ...t }) => ({ ...t, vagas: lerVagas(estadoVagas, t.atendimentosSimultaneos) })),
     navios: navios.map((n) => ({
       id: n.id,
       nome: n.nome,
@@ -80,6 +81,7 @@ export async function estadoDoMapa() {
         empresaId: c.empresaId,
         terminalId: c.terminalId,
         triagemId: c.triagemId,
+        vagaTriagem: c.vagaTriagem,
         navioId: cota?.navioId ?? null,
         origemNome: c.origemNome,
         status: c.status,

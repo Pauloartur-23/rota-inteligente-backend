@@ -4,7 +4,7 @@ import { emitir, registrar, sujo } from './eventos'
 import { relogio } from './relogio'
 import { seed } from './seed'
 import { caminhoPatioTerminal } from './services/routing'
-import { type CaminhaoM, type Mundo, passo, type RotaM, type Saida, type TerminalM, type TriagemM } from './sim/motor'
+import { type CaminhaoM, lerVagas, type Mundo, passo, type RotaM, type Saida, type TerminalM, type TriagemM } from './sim/motor'
 import { acumulado, addMin, diffMin, type LatLng } from './util'
 
 const FIM_DO_DIA_H = 18
@@ -50,7 +50,7 @@ export async function carregarMundo(): Promise<Mundo> {
         { id: t.id, nome: t.nome, lat: t.lat, lng: t.lng, status: t.status, motivoPausa: t.motivoPausa, pausaAte: t.pausaAte, capacidadeDescargaPorHora: t.capacidadeDescargaPorHora },
       ]),
     ),
-    triagens: new Map(triagens.map((t): [number, TriagemM] => [t.id, t])),
+    triagens: new Map(triagens.map((t): [number, TriagemM] => [t.id, { ...t, vagas: lerVagas(t.estadoVagas, t.atendimentosSimultaneos) }])),
     caminhoes: caminhoes.map(({ rota, cotas, ...c }): CaminhaoM => ({
       ...c,
       cota: cotas[0]
@@ -63,7 +63,7 @@ export async function carregarMundo(): Promise<Mundo> {
 }
 
 const fotoC = (c: CaminhaoM) =>
-  JSON.stringify([c.status, c.statusDesde, c.posLat, c.posLng, c.heading, c.progressoRota, c.horaSaidaReal, c.horaChegadaPatio, c.esperaPatioMin])
+  JSON.stringify([c.status, c.statusDesde, c.posLat, c.posLng, c.heading, c.progressoRota, c.horaSaidaReal, c.horaChegadaPatio, c.esperaPatioMin, c.vagaTriagem])
 const fotoT = (t: TerminalM) => JSON.stringify([t.status, t.motivoPausa, t.pausaAte])
 
 function fotografar(m: Mundo) {
@@ -91,6 +91,7 @@ async function salvar(m: Mundo, antes: ReturnType<typeof fotografar>, s: Saida) 
             horaSaidaReal: c.horaSaidaReal,
             horaChegadaPatio: c.horaChegadaPatio,
             esperaPatioMin: c.esperaPatioMin,
+            vagaTriagem: c.vagaTriagem,
           },
         }),
       )
@@ -120,6 +121,7 @@ export function estadoDinamico(m: Mundo) {
   const r = {
     agora: relogio.agora(),
     terminais: [...m.terminais.values()].map(({ id, status, motivoPausa, pausaAte }) => ({ id, status, motivoPausa, pausaAte })),
+    triagens: [...m.triagens.values()].map(({ id, vagas }) => ({ id, vagas })),
     caminhoes: m.caminhoes.map((c) => ({
       id: c.id,
       status: c.status,
@@ -131,6 +133,7 @@ export function estadoDinamico(m: Mundo) {
       horaSaidaReal: c.horaSaidaReal,
       horaChegadaPatio: c.horaChegadaPatio,
       esperaPatioMin: c.esperaPatioMin,
+      vagaTriagem: c.vagaTriagem,
     })),
     rotasMudaram: sujo.rotas, // janelas/rotas recalculadas: o cliente recarrega o estado completo
   }

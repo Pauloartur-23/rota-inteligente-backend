@@ -23,6 +23,7 @@ O relógio simulado começa andando quando o servidor sobe (1 s real = 1 min sim
 - `GET /api/mapa/estado`: terminais, triagens, navios, empresas, caminhões, rotas e comparação "sem sistema"
 - `POST /api/terminais/:id/pausar { motivo }` e `POST /api/terminais/:id/retomar`
 - `POST /api/triagens/:id/liberar/:caminhaoId`: a triagem libera o caminhão em atendimento para o terminal (o próximo da fila ocupa a vaga)
+- `POST /api/triagens/:id/vagas/:vaga { estado }`: `disponivel`, `pausada` ou `indisponivel` (vaga ocupada só volta a disponível depois de liberar o caminhão)
 - `GET /api/transito/incidentes` e `GET /api/transito/tiles/:z/:x/:y`: TomTom, só com `TOMTOM_API_KEY`
 - Socket.IO: `state:update` (a cada minuto simulado) e `alerta`
 

@@ -1,5 +1,5 @@
 // Motor da simulação: um passo = 1 minuto simulado. Puro (sem banco), para testar e para avançar vários minutos de uma vez.
-import { ATENDIMENTOS_TRIAGEM_PADRAO, BERCOS_DESCARGA, MIN_CHAMADO_ATE_DESCARGA, PATIO, RAIO_CERCA_KM, TOLERANCIA_MIN, TRIAGEM_AUTO_MIN } from '../config'
+import { ATENDIMENTOS_TRIAGEM_PADRAO, BERCOS_DESCARGA, MIN_CHAMADO_ATE_DESCARGA, PATIO, RAIO_CERCA_KM, TOLERANCIA_MIN } from '../config'
 import { acumulado, addMin, diffMin, distKm, hhmm, type LatLng, type Ponto, pontoNaRota, pt, rumo } from '../util'
 
 export type RotaM = { poly: LatLng[]; acc: number[]; duracaoMin: number }
@@ -10,6 +10,7 @@ export type CaminhaoM = {
   empresaId: number
   terminalId: number
   triagemId: number | null
+  vagaTriagem: number | null
   ordemFila: number
   capacidadeToneladas: number
   origemLat: number
@@ -36,7 +37,14 @@ export type TerminalM = {
   pausaAte: Date | null
   capacidadeDescargaPorHora: number
 }
-export type TriagemM = { id: number; nome: string; lat: number; lng: number; raioKm: number; atendimentosSimultaneos: number }
+export const ESTADOS_VAGA = ['disponivel', 'pausada', 'indisponivel'] as const
+export type EstadoVaga = (typeof ESTADOS_VAGA)[number]
+/** Estado de cada vaga de atendimento (o que não foi marcado está disponível). */
+export function lerVagas(json: string, n: number): EstadoVaga[] {
+  const lidas = JSON.parse(json) as EstadoVaga[]
+  return Array.from({ length: n }, (_, i) => (ESTADOS_VAGA.includes(lidas[i]) ? lidas[i] : 'disponivel'))
+}
+export type TriagemM = { id: number; nome: string; lat: number; lng: number; raioKm: number; vagas: EstadoVaga[] }
 export type Mundo = { terminais: Map<number, TerminalM>; triagens: Map<number, TriagemM>; caminhoes: CaminhaoM[]; patioTerminal: LatLng[] }
 export type Saida = {
   eventos: { tipo: string; descricao: string; refs: Record<string, unknown> }[]
@@ -45,7 +53,7 @@ export type Saida = {
 
 const EM_VIAGEM = ['a_caminho', 'atrasado']
 /** Caminhão sem triagem cadastrada (banco antigo) cai no pátio padrão do Rocio Grande. */
-const TRIAGEM_PADRAO: TriagemM = { id: 0, ...PATIO, raioKm: RAIO_CERCA_KM, atendimentosSimultaneos: ATENDIMENTOS_TRIAGEM_PADRAO }
+const TRIAGEM_PADRAO: TriagemM = { id: 0, ...PATIO, raioKm: RAIO_CERCA_KM, vagas: Array(ATENDIMENTOS_TRIAGEM_PADRAO).fill('disponivel') }
 export const triagemDe = (m: Mundo, c: CaminhaoM) => (c.triagemId !== null && m.triagens.get(c.triagemId)) || TRIAGEM_PADRAO
 const NA_ORIGEM = ['na_fila_empresa', 'liberado']
 
@@ -124,14 +132,16 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
     }
   }
 
-  // Triagem: atende até N ao mesmo tempo, na ordem de chegada; o operador libera (ou a simulação, após TRIAGEM_AUTO_MIN)
+  // Triagem: o primeiro da fila ocupa uma vaga disponível e livre; só o operador libera (POST /triagens/:id/liberar)
   for (const tr of new Set(m.caminhoes.map((c) => triagemDe(m, c)))) {
     const daTriagem = m.caminhoes.filter((c) => triagemDe(m, c) === tr)
-    for (const c of daTriagem) if (c.status === 'em_triagem' && c.statusDesde && diffMin(agora, c.statusDesde) >= TRIAGEM_AUTO_MIN) mudar(c, 'triado', agora)
-    let livres = tr.atendimentosSimultaneos - daTriagem.filter((c) => c.status === 'em_triagem').length
+    const ocupadas = new Set(daTriagem.filter((c) => c.status === 'em_triagem').map((c) => c.vagaTriagem))
+    const livres = tr.vagas.flatMap((e, i) => (e === 'disponivel' && !ocupadas.has(i) ? [i] : []))
     for (const c of daTriagem.filter((c) => c.status === 'no_patio' && c.progressoRota >= 1).sort(porChegada)) {
-      if (livres-- <= 0) break
+      const vaga = livres.shift()
+      if (vaga === undefined) break
       mudar(c, 'em_triagem', agora)
+      c.vagaTriagem = vaga
     }
   }
 

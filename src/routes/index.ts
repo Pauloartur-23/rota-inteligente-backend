@@ -6,6 +6,7 @@ import { emitirEstado, emSerie } from '../loop'
 import { relogio } from '../relogio'
 import { estadoDoMapa } from '../services/mapa'
 import { pausarTerminal, retomarTerminal } from '../services/plano'
+import { ESTADOS_VAGA, lerVagas } from '../sim/motor'
 import { incidentes, tileTransito } from '../services/transito'
 import { erroHttp } from '../util'
 
@@ -45,8 +46,27 @@ api.post(
     const c = await prisma.caminhao.findUnique({ where: { id: caminhaoId } })
     if (!c || c.triagemId !== triagemId) throw erroHttp(404, 'Este caminhão não está nesta triagem')
     if (c.status !== 'em_triagem') throw erroHttp(409, `${c.placa} não está em atendimento`)
-    await prisma.caminhao.update({ where: { id: c.id }, data: { status: 'triado', statusDesde: relogio.agora() } })
+    await prisma.caminhao.update({ where: { id: c.id }, data: { status: 'triado', statusDesde: relogio.agora(), vagaTriagem: null } })
     await registrar('triagem_liberou', `${c.placa} liberado pela triagem para o terminal.`, { caminhaoId: c.id, triagemId })
+  }),
+)
+
+// Vaga de atendimento: disponível, pausada (intervalo) ou indisponível (problema, equipamento quebrado)
+api.post(
+  '/triagens/:id/vagas/:vaga',
+  acao(async (corpo, req) => {
+    const t = await prisma.triagem.findUnique({ where: { id: idDe(req) } })
+    if (!t) throw erroHttp(404, 'Triagem não encontrada')
+    const vaga = z.coerce.number().int().min(0).max(t.atendimentosSimultaneos - 1).parse(req.params.vaga)
+    const { estado } = z.object({ estado: z.enum(ESTADOS_VAGA) }).parse(corpo)
+    if (estado !== 'disponivel' && (await prisma.caminhao.count({ where: { triagemId: t.id, status: 'em_triagem', vagaTriagem: vaga } }))) {
+      throw erroHttp(409, 'Libere o caminhão desta vaga antes de pausar ou marcar indisponível')
+    }
+    const vagas = lerVagas(t.estadoVagas, t.atendimentosSimultaneos)
+    vagas[vaga] = estado
+    await prisma.triagem.update({ where: { id: t.id }, data: { estadoVagas: JSON.stringify(vagas) } })
+    const texto = { disponivel: 'voltou a atender', pausada: 'está em pausa', indisponivel: 'está indisponível' }[estado]
+    await registrar('triagem_vaga', `${t.nome}: vaga ${vaga + 1} ${texto}.`, { triagemId: t.id, vaga })
   }),
 )
 

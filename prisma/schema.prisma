@@ -29,7 +29,8 @@ model Triagem {
   lat                     Float
   lng                     Float
   raioKm                  Float      @default(2) // cerca virtual
-  atendimentosSimultaneos Int        @default(2) // caminhões atendidos ao mesmo tempo (vem do cadastro da triagem)
+  atendimentosSimultaneos Int        @default(2) // vagas de atendimento (vem do cadastro da triagem)
+  estadoVagas             String     @default("[]") // JSON por vaga: disponivel | pausada | indisponivel
   caminhoes               Caminhao[]
 }
 
@@ -82,6 +83,7 @@ model Caminhao {
   terminal            Terminal  @relation(fields: [terminalId], references: [id])
   triagemId           Int? // pátio de triagem onde o caminhão é recebido
   triagem             Triagem?  @relation(fields: [triagemId], references: [id])
+  vagaTriagem         Int? // vaga de atendimento ocupada (em_triagem)
   origemNome          String
   origemLat           Float
   origemLng           Float
