@@ -2,7 +2,6 @@ import { type Request, Router } from 'express'
 import { z } from 'zod'
 import { membro } from '../auth/documentos'
 import { enviarEmail } from '../auth/email'
-import { randomBytes } from 'node:crypto'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
 import { alertasDa, comparacaoSemSistema, pontual, rotaDa, situacaoDoMotorista, transportadoraDaOrg, viagensDa } from '../services/transportadoras'
@@ -105,41 +104,6 @@ transportadora.post('/transportadora/equipe/importar', dona, async (req, res) =>
   res.json({ criados: criados.length, erros })
 })
 
-// Código de convite: motoristas e operadores pedem entrada na equipe pelo site com ele
-const novoCodigo = () => randomBytes(4).toString('hex').toUpperCase().slice(0, 6)
-transportadora.get('/transportadora/convite', dona, async (req, res) => {
-  let o = await prisma.organizacao.findUniqueOrThrow({ where: { id: orgDe(req) } })
-  if (!o.codigoConvite) o = await prisma.organizacao.update({ where: { id: o.id }, data: { codigoConvite: novoCodigo() } })
-  res.json({ codigo: o.codigoConvite })
-})
-transportadora.post('/transportadora/convite/novo', dona, async (req, res) => {
-  const o = await prisma.organizacao.update({ where: { id: orgDe(req) }, data: { codigoConvite: novoCodigo() } })
-  await anotar(req, 'Gerou um novo código de convite')
-  res.json({ codigo: o.codigoConvite })
-})
-
-transportadora.get('/transportadora/pedidos-equipe', dona, async (req, res) => {
-  const lista = await prisma.pedidoEquipe.findMany({ where: { organizacaoId: orgDe(req), status: 'pendente' }, orderBy: { criadoEm: 'asc' } })
-  res.json(lista.map((p) => ({ ...p, dados: JSON.parse(p.dados) })))
-})
-transportadora.post('/transportadora/pedidos-equipe/:id/aprovar', dona, async (req, res) => {
-  const p = await prisma.pedidoEquipe.findFirst({ where: { id: idDe(req), organizacaoId: orgDe(req), status: 'pendente' } })
-  if (!p) throw erro(404, 'Pedido de entrada não encontrado')
-  if (await prisma.usuario.findUnique({ where: { email: p.email } })) throw erro(409, 'Já existe um usuário com este email')
-  const usuario = await criarUsuarioComEmail({ email: p.email, nome: p.nome, perfil: p.perfil, organizacaoId: orgDe(req), dados: p.dados }, async (tx) => {
-    const r = await tx.pedidoEquipe.updateMany({ where: { id: p.id, status: 'pendente' }, data: { status: 'aprovado' } })
-    if (!r.count) throw erro(409, 'Este pedido já foi tratado')
-  })
-  await anotar(req, `Aprovou a entrada do ${p.perfil} ${p.nome}`)
-  res.json({ ok: true, usuario })
-})
-transportadora.post('/transportadora/pedidos-equipe/:id/recusar', dona, async (req, res) => {
-  const r = await prisma.pedidoEquipe.updateMany({ where: { id: idDe(req), organizacaoId: orgDe(req), status: 'pendente' }, data: { status: 'recusado' } })
-  if (!r.count) throw erro(404, 'Pedido de entrada não encontrado')
-  await anotar(req, 'Recusou um pedido de entrada na equipe')
-  res.json({ ok: true })
-})
-
 // ---------- Viagens ----------
 transportadora.get('/transportadora/viagens', equipe, async (req, res) => {
   res.json({ agora: relogio.agora(), viagens: await viagensDa(orgDe(req)) })
@@ -201,23 +165,7 @@ transportadora.get('/transportadora/comparacao', equipe, async (_req, res) => {
   res.json(await comparacaoSemSistema())
 })
 
-// ---------- Perfil, frota e atividades ----------
-transportadora.get('/transportadora/perfil', equipe, async (req, res) => {
-  const o = await prisma.organizacao.findUniqueOrThrow({ where: { id: orgDe(req) } })
-  res.json({ nome: o.nome, documento: o.documento, email: o.email, telefone: o.telefone, dados: JSON.parse(o.dados), criadoEm: o.criadoEm })
-})
-
-transportadora.patch('/transportadora/perfil', dona, async (req, res) => {
-  const p = z.object({ email, telefone: z.string().trim().max(30), cidade: texto() }).parse(req.body)
-  const o = await prisma.organizacao.findUniqueOrThrow({ where: { id: orgDe(req) } })
-  await prisma.organizacao.update({
-    where: { id: o.id },
-    data: { email: p.email, telefone: p.telefone, dados: JSON.stringify({ ...JSON.parse(o.dados), cidade: p.cidade }) },
-  })
-  await anotar(req, 'Atualizou os dados de contato')
-  res.json({ ok: true })
-})
-
+// ---------- Frota e atividades ----------
 transportadora.get('/transportadora/frota', equipe, async (req, res) => {
   res.json(await prisma.veiculo.findMany({ where: { organizacaoId: orgDe(req) }, orderBy: { placa: 'asc' } }))
 })

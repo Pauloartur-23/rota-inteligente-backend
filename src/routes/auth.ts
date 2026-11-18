@@ -2,7 +2,6 @@ import { type NextFunction, type Request, type Response, Router } from 'express'
 import { z } from 'zod'
 import { emailDeAcesso, enviarEmail } from '../auth/email'
 import { confereSenha, gerarSenha, hashSenha, novoToken } from '../auth/senha'
-import { membro } from '../auth/documentos'
 import { prisma } from '../db'
 import { sujo } from '../eventos'
 import { emitirEstado } from '../loop'
@@ -196,20 +195,3 @@ auth.post('/admin/cadastros/:id/recusar', exige('admin'), async (req, res) => {
   res.json({ ok: true })
 })
 
-// Motorista ou operador pede entrada na equipe pelo site, com o código de convite da transportadora
-auth.get('/auth/convite/:codigo', async (req, res) => {
-  const o = await prisma.organizacao.findUnique({ where: { codigoConvite: String(req.params.codigo).trim().toUpperCase() } })
-  if (!o || o.status !== 'aprovado') throw erro(404, 'Código de convite não encontrado')
-  res.json({ transportadora: o.nome })
-})
-
-auth.post('/auth/cadastro-equipe', async (req, res) => {
-  const { codigo } = z.object({ codigo: z.string().trim().toUpperCase().min(4).max(12) }).parse(req.body)
-  const o = await prisma.organizacao.findUnique({ where: { codigoConvite: codigo } })
-  if (!o || o.status !== 'aprovado') throw erro(404, 'Código de convite não encontrado')
-  const { perfil, nome, email: e, ...resto } = membro.parse(req.body)
-  await emailLivre(e)
-  if (await prisma.pedidoEquipe.findFirst({ where: { email: e, status: 'pendente' } })) throw erro(409, 'Já existe um pedido com este email esperando aprovação')
-  await prisma.pedidoEquipe.create({ data: { organizacaoId: o.id, perfil, nome, email: e, dados: JSON.stringify(resto) } })
-  res.status(201).json({ transportadora: o.nome })
-})

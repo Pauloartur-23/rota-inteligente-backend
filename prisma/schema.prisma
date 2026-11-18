@@ -224,8 +224,6 @@ model Organizacao {
   // área da transportadora
   veiculos       Veiculo[]
   atividades     Atividade[]
-  codigoConvite  String?         @unique // motoristas e operadores usam para pedir entrada na equipe
-  pedidosEquipe  PedidoEquipe[]
   pedidos        Pedido[]
 }
 
@@ -272,18 +270,6 @@ model Atividade {
   criadoEm      DateTime    @default(now())
 }
 
-// Motorista ou operador que se cadastrou pelo site com o código de convite; a transportadora aprova
-model PedidoEquipe {
-  id            Int         @id @default(autoincrement())
-  organizacaoId Int
-  organizacao   Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
-  perfil        String // motorista | operador
-  nome          String
-  email         String
-  dados         String      @default("{}")
-  status        String      @default("pendente") // pendente | aprovado | recusado
-  criadoEm      DateTime    @default(now())
-}
 
 // Pedido de transporte do cliente. O operador abre pelo código e divide a carga em caminhões.
 // shortcut: enquanto a área do cliente não existe, alguns pedidos de demonstração são criados ao subir.
