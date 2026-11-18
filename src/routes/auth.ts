@@ -1,0 +1,163 @@
+import { type NextFunction, type Request, type Response, Router } from 'express'
+import { z } from 'zod'
+import { emailDeAcesso, enviarEmail } from '../auth/email'
+import { confereSenha, gerarSenha, hashSenha, novoToken } from '../auth/senha'
+import { prisma } from '../db'
+
+// Login, pedidos de cadastro (aprovados pelo porto) e equipe da transportadora.
+export const auth = Router()
+
+const erro = (status: number, msg: string) => Object.assign(new Error(msg), { status })
+const email = z.email().trim().toLowerCase()
+const texto = (max = 120) => z.string().trim().min(1).max(max)
+const idDe = (req: Request) => z.coerce.number().int().positive().parse(req.params.id)
+const tokenDe = (req: Request) => req.get('authorization')?.replace(/^Bearer /, '')
+
+// Campos específicos de cada tipo de entidade
+const pedido = z.discriminatedUnion('tipo', [
+  z.object({ tipo: z.literal('cliente'), dados: z.object({ tipoCliente: z.enum(['exportador', 'importador', 'cooperativa']), cidade: texto() }) }),
+  z.object({ tipo: z.literal('transportadora'), dados: z.object({ rntrc: texto(20), cidade: texto() }) }),
+  z.object({ tipo: z.literal('terminal'), dados: z.object({ endereco: texto(200), capacidadeDescargaPorHora: z.coerce.number().int().positive() }) }),
+  z.object({ tipo: z.literal('triagem'), dados: z.object({ endereco: texto(200), vagasPatio: z.coerce.number().int().positive() }) }),
+])
+const comuns = z.object({ nome: texto(), documento: texto(20), email, telefone: z.string().trim().max(30).default('') })
+
+type Usuario = { id: number; nome: string; email: string; perfil: string; organizacaoId: number | null }
+declare module 'express-serve-static-core' {
+  interface Request {
+    usuario?: Usuario
+  }
+}
+
+/** Bloqueia a rota para quem não está logado ou não tem um dos perfis. */
+export const exige =
+  (...perfis: string[]) =>
+  async (req: Request, _res: Response, next: NextFunction) => {
+    const token = tokenDe(req)
+    const sessao = token ? await prisma.sessao.findUnique({ where: { token }, include: { usuario: true } }) : null
+    if (!sessao) throw erro(401, 'Faça login para continuar')
+    if (perfis.length && !perfis.includes(sessao.usuario.perfil)) throw erro(403, 'Seu perfil não tem acesso a isto')
+    req.usuario = sessao.usuario
+    next()
+  }
+
+async function emailLivre(e: string) {
+  const [u, o] = await Promise.all([
+    prisma.usuario.findUnique({ where: { email: e } }),
+    prisma.organizacao.findFirst({ where: { email: e, status: 'pendente' } }),
+  ])
+  if (u || o) throw erro(409, 'Já existe um cadastro com este email')
+}
+
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0]
+
+/** Cria o usuário com senha gerada e manda o email; se o email falhar, nada fica gravado. */
+async function criarUsuarioComEmail(
+  dados: { email: string; nome: string; perfil: string; organizacaoId: number; dados?: string },
+  antes?: (tx: Tx) => Promise<unknown>,
+) {
+  const senha = gerarSenha()
+  return prisma.$transaction(
+    async (tx) => {
+      await antes?.(tx)
+      const u = await tx.usuario.create({ data: { ...dados, senhaHash: hashSenha(senha) } })
+      await enviarEmail(dados.email, 'Seu acesso à Rota Inteligente', emailDeAcesso(dados.nome, dados.email, senha))
+      return { id: u.id, nome: u.nome, email: u.email, perfil: u.perfil }
+    },
+    { timeout: 30_000 },
+  )
+}
+
+/** Primeiro admin do porto, criado ao subir se ainda não houver nenhum. */
+export async function garantirAdmin() {
+  if (await prisma.usuario.findFirst({ where: { perfil: 'admin' } })) return
+  const e = email.parse(process.env.ADMIN_EMAIL?.trim() || 'admin@porto.local')
+  const senhaEnv = process.env.ADMIN_SENHA?.trim()
+  const senha = senhaEnv || gerarSenha()
+  await prisma.usuario.create({ data: { email: e, nome: 'Administrador do porto', perfil: 'admin', senhaHash: hashSenha(senha) } })
+  console.log(`Admin do porto criado: ${e}${senhaEnv ? '' : ` / senha ${senha}`}`)
+}
+
+const publico = (u: Usuario & { organizacao?: { id: number; nome: string; tipo: string } | null }) => ({
+  id: u.id,
+  nome: u.nome,
+  email: u.email,
+  perfil: u.perfil,
+  organizacao: u.organizacao ? { id: u.organizacao.id, nome: u.organizacao.nome, tipo: u.organizacao.tipo } : null,
+})
+
+// Pedido de cadastro de uma entidade (fica pendente até o porto aprovar)
+auth.post('/auth/cadastro', async (req, res) => {
+  const c = comuns.parse(req.body)
+  const p = pedido.parse(req.body)
+  await emailLivre(c.email)
+  const o = await prisma.organizacao.create({ data: { ...c, tipo: p.tipo, dados: JSON.stringify(p.dados) } })
+  res.status(201).json({ id: o.id, status: o.status })
+})
+
+auth.post('/auth/login', async (req, res) => {
+  const { email: e, senha } = z.object({ email, senha: z.string().min(1).max(200) }).parse(req.body)
+  const u = await prisma.usuario.findUnique({ where: { email: e }, include: { organizacao: true } })
+  if (!u || !confereSenha(senha, u.senhaHash)) throw erro(401, 'Email ou senha incorretos')
+  const token = novoToken()
+  await prisma.sessao.create({ data: { token, usuarioId: u.id } })
+  res.json({ token, usuario: publico(u) })
+})
+
+auth.get('/auth/eu', exige(), async (req, res) => {
+  const u = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id }, include: { organizacao: true } })
+  res.json(publico(u))
+})
+
+auth.post('/auth/sair', exige(), async (req, res) => {
+  await prisma.sessao.deleteMany({ where: { token: tokenDe(req) } })
+  res.json({ ok: true })
+})
+
+// Porto: aprova ou recusa os pedidos
+auth.get('/admin/cadastros', exige('admin'), async (req, res) => {
+  const status = z.enum(['pendente', 'aprovado', 'recusado']).default('pendente').parse(req.query.status)
+  const lista = await prisma.organizacao.findMany({ where: { status }, orderBy: { criadoEm: 'asc' } })
+  res.json(lista.map((o) => ({ ...o, dados: JSON.parse(o.dados) })))
+})
+
+auth.post('/admin/cadastros/:id/aprovar', exige('admin'), async (req, res) => {
+  const o = await prisma.organizacao.findUnique({ where: { id: idDe(req) } })
+  if (!o) throw erro(404, 'Cadastro não encontrado')
+  if (o.status !== 'pendente') throw erro(409, `Este cadastro já está ${o.status}`)
+  if (await prisma.usuario.findUnique({ where: { email: o.email } })) throw erro(409, 'Já existe um usuário com este email')
+  const usuario = await criarUsuarioComEmail({ email: o.email, nome: o.nome, perfil: o.tipo, organizacaoId: o.id }, async (tx) => {
+    // updateMany com status no filtro: dois cliques ao mesmo tempo não aprovam duas vezes
+    const r = await tx.organizacao.updateMany({ where: { id: o.id, status: 'pendente' }, data: { status: 'aprovado' } })
+    if (!r.count) throw erro(409, 'Este cadastro já foi tratado')
+  })
+  res.json({ ok: true, usuario })
+})
+
+auth.post('/admin/cadastros/:id/recusar', exige('admin'), async (req, res) => {
+  const { motivo } = z.object({ motivo: z.string().trim().max(300).optional() }).parse(req.body ?? {})
+  const r = await prisma.organizacao.updateMany({ where: { id: idDe(req), status: 'pendente' }, data: { status: 'recusado', motivo } })
+  if (!r.count) throw erro(404, 'Cadastro pendente não encontrado')
+  res.json({ ok: true })
+})
+
+// Transportadora: cadastra operadores e motoristas, que recebem login e senha por email
+const membro = z.discriminatedUnion('perfil', [
+  z.object({ perfil: z.literal('operador'), nome: texto(), email }),
+  z.object({ perfil: z.literal('motorista'), nome: texto(), email, cnh: texto(20), telefone: z.string().trim().max(30).default('') }),
+])
+
+auth.get('/transportadora/equipe', exige('transportadora'), async (req, res) => {
+  const lista = await prisma.usuario.findMany({
+    where: { organizacaoId: req.usuario!.organizacaoId, perfil: { in: ['operador', 'motorista'] } },
+    orderBy: { nome: 'asc' },
+  })
+  res.json(lista.map((u) => ({ id: u.id, nome: u.nome, email: u.email, perfil: u.perfil, dados: JSON.parse(u.dados) })))
+})
+
+auth.post('/transportadora/equipe', exige('transportadora'), async (req, res) => {
+  const { perfil, nome, email: e, ...resto } = membro.parse(req.body)
+  await emailLivre(e)
+  const usuario = await criarUsuarioComEmail({ email: e, nome, perfil, organizacaoId: req.usuario!.organizacaoId!, dados: JSON.stringify(resto) })
+  res.status(201).json(usuario)
+})

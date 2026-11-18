@@ -25,6 +25,16 @@ O relógio simulado começa andando quando o servidor sobe (1 s real = 1 min sim
 - `GET /api/transito/incidentes` e `GET /api/transito/tiles/:z/:x/:y`: TomTom, só com `TOMTOM_API_KEY`
 - Socket.IO: `state:update` (a cada minuto simulado) e `alerta`
 
+### Login e cadastro
+Perfis: `admin` (porto), `cliente`, `transportadora`, `terminal`, `triagem`, `operador` e `motorista`. As rotas protegidas pedem `Authorization: Bearer <token>`.
+
+- `POST /api/auth/cadastro`: a entidade pede cadastro com os dados do tipo dela (fica `pendente`)
+- `POST /api/auth/login { email, senha }` → `{ token, usuario }`; `GET /api/auth/eu`; `POST /api/auth/sair`
+- `GET /api/admin/cadastros?status=pendente`, `POST /api/admin/cadastros/:id/aprovar` e `/recusar { motivo }` (admin). Ao aprovar, login e senha gerada vão por email
+- `GET` e `POST /api/transportadora/equipe` (transportadora): cadastra operadores e motoristas, que também recebem login e senha por email
+
+O primeiro admin é criado ao subir o servidor (`ADMIN_EMAIL` e `ADMIN_SENHA` no `.env`; sem senha, uma é gerada e mostrada no console). Sem `SMTP_HOST`, os emails aparecem só no console do servidor. O mapa ainda é público.
+
 ## Documentos
 - `docs/PROMPT.md`: especificação completa do hackathon
 - `CONTEXTO.md`: histórico e decisões técnicas

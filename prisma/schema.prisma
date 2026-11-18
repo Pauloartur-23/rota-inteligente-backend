@@ -137,3 +137,38 @@ model UsoApi {
 
   @@unique([data, provedor])
 }
+
+// Login. Perfis: admin (porto) | cliente | transportadora | terminal | triagem | operador | motorista
+model Organizacao {
+  id         Int       @id @default(autoincrement())
+  tipo       String // cliente | transportadora | terminal | triagem
+  nome       String
+  documento  String // CNPJ
+  email      String
+  telefone   String    @default("")
+  dados      String    @default("{}") // JSON com os campos específicos do tipo
+  status     String    @default("pendente") // pendente | aprovado | recusado
+  motivo     String? // motivo da recusa
+  criadoEm   DateTime  @default(now())
+  usuarios   Usuario[]
+}
+
+model Usuario {
+  id            Int          @id @default(autoincrement())
+  email         String       @unique
+  nome          String
+  senhaHash     String
+  perfil        String
+  dados         String       @default("{}") // JSON (ex.: CNH do motorista)
+  organizacaoId Int?
+  organizacao   Organizacao? @relation(fields: [organizacaoId], references: [id])
+  criadoEm      DateTime     @default(now())
+  sessoes       Sessao[]
+}
+
+model Sessao {
+  token     String   @id
+  usuarioId Int
+  usuario   Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  criadaEm  DateTime @default(now())
+}

@@ -8,10 +8,12 @@ import { setIo } from './eventos'
 import { iniciarLaco, reiniciarSimulacao } from './loop'
 import { relogio } from './relogio'
 import { api } from './routes'
+import { auth, garantirAdmin } from './routes/auth'
 import { prepararAoIniciar } from './seed'
 
 const app = express()
 app.use(express.json())
+app.use('/api', auth)
 app.use('/api', api)
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof z.ZodError) {
@@ -27,6 +29,7 @@ const io = new Server(http)
 setIo(io)
 
 try {
+  await garantirAdmin()
   if (await prepararAoIniciar()) console.log('Dia simulado recomeçado às 08:00 (seed).')
 } catch (e) {
   console.error('Banco não está pronto. Rode "npm run seed" na raiz do projeto.\n', e)
