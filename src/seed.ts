@@ -1,8 +1,7 @@
-import { CAMINHOES_POR_EMPRESA, EMPRESAS_SEED, NAVIOS_SEED, TERMINAL_SEED } from './dados-seed'
+import { CAMINHOES_POR_EMPRESA, EMPRESAS_SEED, NAVIOS_SEED, TERMINAL_SEED, TRANSPORTADORAS_SEED, TRIAGEM_SEED } from './dados-seed'
 import { prisma } from './db'
 import { relogio } from './relogio'
 import { gerarCotasDoTerminal } from './services/plano'
-import { distribuirCaminhoes } from './services/transportadoras'
 import { vaga } from './sim/motor'
 import { addMin, hojeAs } from './util'
 
@@ -20,6 +19,10 @@ const LETRAS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 /** Apaga tudo e recria os dados do prompt; o relógio volta para 08:00 e as cotas do dia já saem geradas. */
 export async function seed() {
+  // Cadastro do porto e do terminal sobrevive ao recomeço do dia: transportadoras, cota diária e divisão ficam.
+  // Entidades aprovadas pelo porto (organizacaoId) também ficam; só as do seed são recriadas.
+  const seu = { organizacaoId: null }
+  const antigo = await prisma.terminal.findFirst({ where: seu, orderBy: { id: 'asc' }, include: { cotasTransportadoras: true } })
   await prisma.$transaction([
     prisma.cota.deleteMany(),
     prisma.rota.deleteMany(),
@@ -27,12 +30,31 @@ export async function seed() {
     prisma.caminhao.deleteMany(),
     prisma.participacao.deleteMany(),
     prisma.navio.deleteMany(),
-    prisma.empresa.deleteMany(),
-    prisma.terminal.deleteMany(),
+    prisma.empresa.deleteMany({ where: seu }),
+    prisma.terminal.deleteMany({ where: seu }),
+    prisma.triagem.deleteMany({ where: seu }),
   ])
   relogio.reset()
 
-  const terminal = await prisma.terminal.create({ data: TERMINAL_SEED })
+  const triagem = await prisma.triagem.create({ data: TRIAGEM_SEED })
+  const terminal = await prisma.terminal.create({ data: { ...TERMINAL_SEED, triagemId: triagem.id, cotaDiaria: antigo?.cotaDiaria } })
+  // terminais aprovados que usavam a triagem do seed (apagada acima, SetNull) voltam a usar a nova
+  await prisma.terminal.updateMany({ where: { triagemId: null }, data: { triagemId: triagem.id } })
+  if (!(await prisma.transportadora.count())) {
+    for (const { cota, ...t } of TRANSPORTADORAS_SEED) {
+      const r = await prisma.transportadora.create({ data: { ...t, email: `contato@${t.nome.toLowerCase().normalize('NFD').replace(/[^a-z]/g, '')}.com.br` } })
+      await prisma.cotaTransportadora.create({ data: { terminalId: terminal.id, transportadoraId: r.id, quantidade: cota } })
+    }
+  } else if (antigo) {
+    // o terminal antigo foi apagado (cascade): a divisão volta no terminal novo
+    await prisma.cotaTransportadora.createMany({
+      data: antigo.cotasTransportadoras.map((d) => ({ terminalId: terminal.id, transportadoraId: d.transportadoraId, quantidade: d.quantidade })),
+    })
+  }
+  // bancos de antes da localização: as transportadoras do seed ganham o ponto da garagem
+  for (const t of TRANSPORTADORAS_SEED) await prisma.transportadora.updateMany({ where: { cnpj: t.cnpj, lat: null }, data: { lat: t.lat, lng: t.lng } })
+  const garagens = await prisma.transportadora.findMany({ orderBy: { id: 'asc' }, select: { id: true, cidade: true, lat: true, lng: true } })
+  const transportadoras = garagens.map((t) => t.id)
   const empresas = new Map<string, { id: number; lat: number; lng: number; cidade: string }>()
   for (const e of EMPRESAS_SEED) {
     const r = await prisma.empresa.create({ data: { nome: e.nome, tipo: e.tipo, cidade: e.cidade.nome, lat: e.cidade.lat, lng: e.cidade.lng } })
@@ -67,16 +89,22 @@ export async function seed() {
   await prisma.caminhao.createMany({
     data: EMPRESAS_SEED.flatMap((e) => {
       const emp = empresas.get(e.nome)!
-      return Array.from({ length: CAMINHOES_POR_EMPRESA }, (_, i) => {
-        const [posLat, posLng] = vaga(emp, i, 6, 45, 60) // espera no pátio da própria empresa
+      const n = 'caminhoes' in e ? e.caminhoes : CAMINHOES_POR_EMPRESA
+      return Array.from({ length: n }, (_, i) => {
+        // O caminhão sai da garagem da transportadora dele (e volta para ela); sem garagem marcada, sai da empresa
+        const tr = garagens.length ? garagens[i % garagens.length] : null
+        const base = tr?.lat != null && tr.lng != null ? { nome: tr.cidade || emp.cidade, lat: tr.lat, lng: tr.lng } : { nome: emp.cidade, lat: emp.lat, lng: emp.lng }
+        const [posLat, posLng] = vaga(base, i, 6, 45, 60)
         return {
           placa: placa(),
           motorista: `${pega(NOMES)} ${pega(SOBRENOMES)}`,
           empresaId: emp.id,
           terminalId: terminal.id,
-          origemNome: emp.cidade,
-          origemLat: emp.lat,
-          origemLng: emp.lng,
+          transportadoraId: tr?.id ?? null,
+          carrossel: 'carrossel' in e && e.carrossel,
+          origemNome: base.nome,
+          origemLat: base.lat,
+          origemLng: base.lng,
           ordemFila: i + 1,
           posLat,
           posLng,
@@ -86,7 +114,6 @@ export async function seed() {
     }),
   })
 
-  await distribuirCaminhoes()
   await gerarCotasDoTerminal(terminal.id)
   return {
     terminais: 1,

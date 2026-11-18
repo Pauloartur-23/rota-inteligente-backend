@@ -3,18 +3,24 @@ import { relogio } from '../relogio'
 import { hojeAs } from '../util'
 import { estadoDoMapa } from './mapa'
 
-// shortcut: os caminhões do seed são repartidos em rodízio entre as transportadoras aprovadas;
-// quando a frota cadastrada (Veiculo) entrar na simulação, isto sai.
-export async function distribuirCaminhoes() {
-  const [transportadoras, caminhoes] = await Promise.all([
-    prisma.organizacao.findMany({ where: { tipo: 'transportadora', status: 'aprovado' }, orderBy: { id: 'asc' }, select: { id: true } }),
-    prisma.caminhao.findMany({ orderBy: { id: 'asc' }, select: { id: true, transportadoraId: true } }),
-  ])
-  if (!transportadoras.length) return
-  const mudar = caminhoes.map((c, j) => ({ ...c, nova: transportadoras[j % transportadoras.length].id })).filter((c) => c.nova !== c.transportadoraId)
-  if (!mudar.length) return
-  // caminhão que muda de transportadora perde o motorista atribuído pela antiga
-  await prisma.$transaction(mudar.map((c) => prisma.caminhao.update({ where: { id: c.id }, data: { transportadoraId: c.nova, motoristaId: null } })))
+/** Transportadora da operação (dona dos caminhões) ligada à organização do login; null se ainda não existe. */
+export async function transportadoraDaOrg(organizacaoId: number) {
+  return (await prisma.transportadora.findUnique({ where: { organizacaoId }, select: { id: true } }))?.id ?? null
+}
+
+/**
+ * Bancos de antes das entidades da operação: transportadoras aprovadas sem a Transportadora ligada
+ * ganham uma agora (sem localização; o porto pode marcar depois). Os caminhões chegam no próximo dia.
+ */
+export async function garantirEntidadesTransportadoras() {
+  const orgs = await prisma.organizacao.findMany({ where: { tipo: 'transportadora', status: 'aprovado', transportadora: null } })
+  for (const o of orgs) {
+    if (await prisma.transportadora.findUnique({ where: { cnpj: o.documento } })) continue
+    const dados = JSON.parse(o.dados) as { rntrc?: string; cidade?: string }
+    await prisma.transportadora.create({
+      data: { nome: o.nome, cnpj: o.documento, rntrc: dados.rntrc ?? '', cidade: dados.cidade ?? '', telefone: o.telefone, email: o.email, endereco: o.endereco, lat: o.lat, lng: o.lng, organizacaoId: o.id },
+    })
+  }
 }
 
 /** Onde está o motorista, pelo status do caminhão atribuído a ele. */
@@ -36,7 +42,8 @@ const incluir = {
 }
 
 /** Viagens da transportadora: cada caminhão com navio (da cota ou do cliente), cliente e rota. */
-export async function viagensDa(transportadoraId: number) {
+export async function viagensDa(organizacaoId: number) {
+  const transportadoraId = (await transportadoraDaOrg(organizacaoId)) ?? -1
   const caminhoes = await prisma.caminhao.findMany({ where: { transportadoraId }, orderBy: { id: 'asc' }, include: incluir })
   return caminhoes.map((c) => {
     const cota = c.cotas[0]
@@ -71,7 +78,8 @@ export async function viagensDa(transportadoraId: number) {
 }
 
 /** Rota desenhável de uma viagem ([lat, lng] e trechos coloridos por trânsito). */
-export async function rotaDa(transportadoraId: number, caminhaoId: number) {
+export async function rotaDa(organizacaoId: number, caminhaoId: number) {
+  const transportadoraId = (await transportadoraDaOrg(organizacaoId)) ?? -1
   const c = await prisma.caminhao.findFirst({ where: { id: caminhaoId, transportadoraId }, include: { rota: true } })
   if (!c) return null
   return {
@@ -83,7 +91,8 @@ export async function rotaDa(transportadoraId: number, caminhaoId: number) {
 }
 
 /** Avisos do dia que tocam a transportadora: os caminhões dela e pausas/retomadas do terminal. */
-export async function alertasDa(transportadoraId: number, limite = 20) {
+export async function alertasDa(organizacaoId: number, limite = 20) {
+  const transportadoraId = (await transportadoraDaOrg(organizacaoId)) ?? -1
   const [eventos, caminhoes] = await Promise.all([
     prisma.evento.findMany({ where: { hora: { gte: hojeAs(0) }, tipo: { not: 'plano' } }, orderBy: { id: 'desc' }, take: 300 }),
     prisma.caminhao.findMany({ where: { transportadoraId }, select: { id: true, placa: true } }),

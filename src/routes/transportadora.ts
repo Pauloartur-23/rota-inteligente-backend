@@ -5,7 +5,7 @@ import { enviarEmail } from '../auth/email'
 import { randomBytes } from 'node:crypto'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
-import { alertasDa, comparacaoSemSistema, pontual, rotaDa, situacaoDoMotorista, viagensDa } from '../services/transportadoras'
+import { alertasDa, comparacaoSemSistema, pontual, rotaDa, situacaoDoMotorista, transportadoraDaOrg, viagensDa } from '../services/transportadoras'
 import { criarUsuarioComEmail, email, emailLivre, erro, exige, idDe, reenviarAcesso, texto } from './auth'
 
 // Área da transportadora. Permissões: a transportadora faz tudo; o operador vê tudo e atribui
@@ -153,7 +153,7 @@ transportadora.get('/transportadora/viagens/:id/rota', equipe, async (req, res) 
 
 transportadora.post('/transportadora/viagens/:id/motorista', equipe, async (req, res) => {
   const { motoristaId } = z.object({ motoristaId: z.number().int().positive().nullable() }).parse(req.body)
-  const c = await prisma.caminhao.findFirst({ where: { id: idDe(req), transportadoraId: orgDe(req) } })
+  const c = await prisma.caminhao.findFirst({ where: { id: idDe(req), transportadoraId: (await transportadoraDaOrg(orgDe(req))) ?? -1 } })
   if (!c) throw erro(404, 'Viagem não encontrada')
   const m = motoristaId ? await prisma.usuario.findFirst({ where: { id: motoristaId, organizacaoId: orgDe(req), perfil: 'motorista' } }) : null
   if (motoristaId && !m) throw erro(404, 'Motorista não encontrado')

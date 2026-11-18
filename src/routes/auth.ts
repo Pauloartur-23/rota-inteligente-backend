@@ -4,7 +4,9 @@ import { emailDeAcesso, enviarEmail } from '../auth/email'
 import { confereSenha, gerarSenha, hashSenha, novoToken } from '../auth/senha'
 import { membro } from '../auth/documentos'
 import { prisma } from '../db'
-import { distribuirCaminhoes } from '../services/transportadoras'
+import { sujo } from '../eventos'
+import { emitirEstado } from '../loop'
+import { criarEntidadeAprovada } from '../services/entidades'
 
 // Login, troca de senha e pedidos de cadastro (aprovados pelo porto). A transportadora fica em ./transportadora.ts
 export const auth = Router()
@@ -20,9 +22,21 @@ const pedido = z.discriminatedUnion('tipo', [
   z.object({ tipo: z.literal('cliente'), dados: z.object({ tipoCliente: z.enum(['exportador', 'importador', 'cooperativa']), cidade: texto() }) }),
   z.object({ tipo: z.literal('transportadora'), dados: z.object({ rntrc: texto(20), cidade: texto() }) }),
   z.object({ tipo: z.literal('terminal'), dados: z.object({ endereco: texto(200), capacidadeDescargaPorHora: z.coerce.number().int().positive() }) }),
-  z.object({ tipo: z.literal('triagem'), dados: z.object({ endereco: texto(200), vagasPatio: z.coerce.number().int().positive() }) }),
+  z.object({
+    tipo: z.literal('triagem'),
+    dados: z.object({ endereco: texto(200), vagasPatio: z.coerce.number().int().positive(), raioKm: z.coerce.number().min(0.2).max(10).optional() }),
+  }),
 ])
-const comuns = z.object({ nome: texto(), documento: texto(20), email, telefone: z.string().trim().max(30).default('') })
+// Localização (ponto no mapa) é obrigatória: vira o ícone no mapa e a base do cálculo das rotas
+const comuns = z.object({
+  nome: texto(),
+  documento: texto(20),
+  email,
+  telefone: z.string().trim().max(30).default(''),
+  endereco: z.string().trim().max(200).default(''),
+  lat: z.coerce.number({ error: 'Marque a localização no mapa' }).min(-90).max(90),
+  lng: z.coerce.number({ error: 'Marque a localização no mapa' }).min(-180).max(180),
+})
 
 type Usuario = { id: number; nome: string; email: string; perfil: string; organizacaoId: number | null }
 declare module 'express-serve-static-core' {
@@ -106,7 +120,8 @@ auth.post('/auth/cadastro', async (req, res) => {
   const c = comuns.parse(req.body)
   const p = pedido.parse(req.body)
   await emailLivre(c.email)
-  const o = await prisma.organizacao.create({ data: { ...c, tipo: p.tipo, dados: JSON.stringify(p.dados) } })
+  const endereco = c.endereco || ('endereco' in p.dados ? p.dados.endereco : '')
+  const o = await prisma.organizacao.create({ data: { ...c, endereco, tipo: p.tipo, dados: JSON.stringify(p.dados) } })
   res.status(201).json({ id: o.id, status: o.status })
 })
 
@@ -129,6 +144,28 @@ auth.post('/auth/sair', exige(), async (req, res) => {
   res.json({ ok: true })
 })
 
+// Minha conta: trocar o nome e a senha (página de perfil)
+auth.patch('/auth/eu', exige(), async (req, res) => {
+  const { nome } = z.object({ nome: texto() }).parse(req.body)
+  const u = await prisma.usuario.update({ where: { id: req.usuario!.id }, data: { nome }, include: { organizacao: true } })
+  res.json(publico(u))
+})
+
+/** Troca a senha: confere a atual e encerra as outras sessões (os outros aparelhos precisam entrar de novo). */
+auth.post('/auth/senha', exige(), async (req, res) => {
+  const { atual, nova } = z
+    .object({ atual: z.string().min(1).max(200), nova: z.string().min(8, 'A senha nova precisa ter pelo menos 8 caracteres').max(200) })
+    .parse(req.body)
+  const u = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id } })
+  if (!confereSenha(atual, u.senhaHash)) throw erro(400, 'A senha atual não confere')
+  if (atual === nova) throw erro(400, 'A senha nova precisa ser diferente da atual')
+  await prisma.$transaction([
+    prisma.usuario.update({ where: { id: u.id }, data: { senhaHash: hashSenha(nova) } }),
+    prisma.sessao.deleteMany({ where: { usuarioId: u.id, token: { not: tokenDe(req) } } }),
+  ])
+  res.json({ ok: true })
+})
+
 // Porto: aprova ou recusa os pedidos
 auth.get('/admin/cadastros', exige('admin'), async (req, res) => {
   const status = z.enum(['pendente', 'aprovado', 'recusado']).default('pendente').parse(req.query.status)
@@ -145,8 +182,10 @@ auth.post('/admin/cadastros/:id/aprovar', exige('admin'), async (req, res) => {
     // updateMany com status no filtro: dois cliques ao mesmo tempo não aprovam duas vezes
     const r = await tx.organizacao.updateMany({ where: { id: o.id, status: 'pendente' }, data: { status: 'aprovado' } })
     if (!r.count) throw erro(409, 'Este cadastro já foi tratado')
+    await criarEntidadeAprovada(tx, o) // entra na operação com a localização do cadastro
   })
-  if (o.tipo === 'transportadora') await distribuirCaminhoes() // a nova transportadora já recebe caminhões
+  sujo.rotas = true // os mapas recarregam e mostram o ícone novo
+  await emitirEstado()
   res.json({ ok: true, usuario })
 })
 
@@ -154,18 +193,6 @@ auth.post('/admin/cadastros/:id/recusar', exige('admin'), async (req, res) => {
   const { motivo } = z.object({ motivo: z.string().trim().max(300).optional() }).parse(req.body ?? {})
   const r = await prisma.organizacao.updateMany({ where: { id: idDe(req), status: 'pendente' }, data: { status: 'recusado', motivo } })
   if (!r.count) throw erro(404, 'Cadastro pendente não encontrado')
-  res.json({ ok: true })
-})
-
-// Qualquer usuário logado troca a própria senha (as outras sessões dele caem)
-auth.post('/auth/senha', exige(), async (req, res) => {
-  const { atual, nova } = z.object({ atual: z.string().min(1).max(200), nova: z.string().min(8, 'A senha nova precisa de pelo menos 8 caracteres').max(200) }).parse(req.body)
-  const u = await prisma.usuario.findUniqueOrThrow({ where: { id: req.usuario!.id } })
-  if (!confereSenha(atual, u.senhaHash)) throw erro(400, 'A senha atual está incorreta')
-  await prisma.$transaction([
-    prisma.usuario.update({ where: { id: u.id }, data: { senhaHash: hashSenha(nova) } }),
-    prisma.sessao.deleteMany({ where: { usuarioId: u.id, token: { not: tokenDe(req) } } }),
-  ])
   res.json({ ok: true })
 })
 

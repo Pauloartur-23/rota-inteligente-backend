@@ -13,7 +13,7 @@ import { motorista } from './routes/motorista'
 import { transportadora } from './routes/transportadora'
 import { prepararAoIniciar } from './seed'
 import { garantirPedidosDemo } from './services/pedidosDemo'
-import { distribuirCaminhoes } from './services/transportadoras'
+import { garantirEntidadesTransportadoras } from './services/transportadoras'
 
 const app = express()
 app.use(express.json())
@@ -37,13 +37,13 @@ setIo(io)
 try {
   await garantirAdmin()
   await garantirPedidosDemo()
+  await garantirEntidadesTransportadoras()
   if (await prepararAoIniciar()) console.log('Dia simulado recomeçado às 08:00 (seed).')
-  else await distribuirCaminhoes() // banco antigo: caminhões ainda sem transportadora
 } catch (e) {
   console.error('Banco não está pronto. Rode "npm run seed" na raiz do projeto.\n', e)
   process.exit(1)
 }
 reiniciarSimulacao()
-relogio.play() // a simulação já começa andando: 1 s real = 1 min simulado
+relogio.play() // a simulação já começa andando: MS_POR_MINUTO real (2 s) = 1 min simulado
 iniciarLaco()
 http.listen(PORT, () => console.log(`API e Socket.IO em http://localhost:${PORT}`))

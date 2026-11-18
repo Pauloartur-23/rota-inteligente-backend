@@ -1,7 +1,7 @@
 import '../tz'
 import { describe, expect, it } from 'vitest'
 import { hojeAs } from '../util'
-import { capacidadeDoPeriodo, dividirCotas, ordemDasCotas, redistribuirPool, saldoCaminhoes } from './cotas'
+import { capacidadeDoPeriodo, dividirCotas, ordemDasCotas, proximoCaminhao, redistribuirPool, saldoCaminhoes } from './cotas'
 import { escalonar } from './escalonamento'
 
 const terminal = { capacidadeDescargaPorHora: 10, vagasPatio: 40, status: 'operando' }
@@ -111,5 +111,25 @@ describe('escalonamento', () => {
     const r = await escalonar([{ id: 1, viagemMin: () => 57 }], { agora, inicio: hojeAs(15), porHora: 10 })
     expect(r.get(1)!.inicio.getHours()).toBe(15)
     expect((await escalonar([{ id: 1, viagemMin: () => 57 }], { agora, inicio: agora, porHora: 0 })).size).toBe(0)
+  })
+})
+
+describe('cota por transportadora (porto → terminal → transportadora)', () => {
+  const fila = () => [
+    { id: 1, transportadoraId: 10 },
+    { id: 2, transportadoraId: 10 },
+    { id: 3, transportadoraId: 20 },
+    { id: 4, transportadoraId: null },
+  ]
+  it('pula quem já gastou a cota e segue o FIFO', () => {
+    const f = fila()
+    const r = new Map([[10, 1], [20, 1]])
+    expect([proximoCaminhao(f, r)?.id, proximoCaminhao(f, r)?.id, proximoCaminhao(f, r)?.id]).toEqual([1, 3, 4])
+    expect(proximoCaminhao(f, r)).toBeUndefined() // id 2: a transportadora 10 já usou a única cota
+    expect(r.get(10)).toBe(0)
+  })
+  it('transportadora fora da distribuição não recebe; sem distribuição ninguém é limitado', () => {
+    expect(proximoCaminhao(fila(), new Map([[20, 0]]))?.id).toBe(4)
+    expect(proximoCaminhao(fila(), new Map())?.id).toBe(1)
   })
 })

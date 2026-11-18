@@ -11,9 +11,14 @@ A tela do mapa mostra só o mapa. Os dados que apareciam nos painéis ficam no b
 | Motorista | dirige um caminhão | a própria viagem: "saia às HH:MM", rota, QR code |
 | Cliente | dono da carga (exportador, importador, cooperativa; hoje as Empresas A–E) | cotas recebidas, saldo no navio, fila dos caminhões |
 | Transportadora | dona dos caminhões | frota, motoristas, status de cada viagem |
-| Porto | terminal, guarita, autoridade portuária | capacidade, pausas, pátio, painel geral |
+| Porto | autoridade portuária (admin) | `/porto`: transportadoras (CRUD), cota diária de cada terminal, fila no mapa, pedidos e navios |
+| Terminal | operador do terminal | `/terminal`: divide a cota entre as transportadoras, pausa/retoma, fila e navios dele |
 
-**Lacuna no modelo:** o schema ainda não tem Transportadora nem Motorista como entidades. Hoje `Caminhao.empresaId` aponta para o dono da carga e o motorista é só um texto (`Caminhao.motorista`). Para separar cliente e transportadora será preciso um modelo `Transportadora` (com `Caminhao.transportadoraId`) e, para o login, um modelo `Usuario` com perfil.
+**Cotas:** porto → terminal (`Terminal.cotaDiaria`) → transportadora (`CotaTransportadora`) → caminhão (FIFO). Detalhes em `CONTEXTO.md`, seção "Porto e Terminal".
+
+**Localização:** porto (fixo em `config.ts`), terminais, triagens, transportadoras e clientes têm lat/lng; o ponto vem do pedido de cadastro e vira entidade quando o porto aprova. A rota do caminhão é origem → triagem do terminal → terminal.
+
+**Modelo:** `Transportadora` existe e `Caminhao.transportadoraId` aponta para ela; `Caminhao.empresaId` continua sendo o dono da carga (cliente). Ainda falta: Motorista como entidade (hoje é texto em `Caminhao.motorista`) e o login (branch `feat/login-registro`).
 
 ## De onde vêm os dados
 
@@ -36,6 +41,8 @@ Tudo sai de `GET /api/mapa/estado` (`src/services/mapa.ts`). As mudanças a cada
 | Chegada e espera no pátio | `horaChegadaPatio`, `esperaPatioMin` | o dele | — | os dela | ✔ |
 | Navio e operação (exportação/importação) | `navios[]`, `navioId` | ✔ | ✔ | ✔ | ✔ |
 | Cotas por empresa e saldo no navio | `Cota`, `Participacao` (fora da API do mapa) | — | as dele | — | ✔ |
+| Cota diária do terminal e divisão por transportadora | `GET /api/porto/painel` | — | — | a dela | ✔ (terminal: a dele) |
+| Pedidos e progresso dos navios | `GET /api/porto/painel` (`navios[].pedidos`) | — | os dele | — | ✔ (terminal: os dele) |
 | Status do terminal e pausa | `terminais[].status/motivoPausa/pausaAte` | aviso de pausa | aviso | aviso | ✔ (pausa/retoma) |
 | Capacidade e vagas do pátio | `terminais[].capacidadeDescargaPorHora/vagasPatio` | — | — | — | ✔ |
 | Contagem por status | calculada de `caminhoes[].status` | — | os dele | os dela | ✔ |

@@ -4,9 +4,11 @@ import { emitirEstado, emSerie } from '../loop'
 import { estadoDoMapa } from '../services/mapa'
 import { pausarTerminal, retomarTerminal } from '../services/plano'
 import { incidentes, tileTransito } from '../services/transito'
+import { confereTerminal, porto, terminalOuAdmin } from './porto'
 
-// O relógio roda sozinho (1 s = 1 min) e o dia recomeça sozinho; os controles manuais saíram com a barra superior.
+// O relógio roda sozinho (2 s = 1 min, MS_POR_MINUTO) e o dia recomeça sozinho; os controles manuais saíram com a barra superior.
 export const api = Router()
+api.use(porto) // porto e terminal: transportadoras, cotas, pedidos e navios
 
 /** Ações que mudam o estado: rodam em série com o laço e, no fim, avisam todos os clientes. */
 const acao = (fn: (corpo: unknown, req: Request) => Promise<unknown>) => async (req: Request, res: Response) => {
@@ -25,12 +27,21 @@ api.get('/mapa/estado', async (_req, res) => {
 // Imprevistos (vão para a interface do porto)
 api.post(
   '/terminais/:id/pausar',
+  terminalOuAdmin,
   acao(async (corpo, req) => {
+    await confereTerminal(req, idDe(req))
     const { motivo } = z.object({ motivo: z.string().trim().min(1).max(120) }).parse(corpo)
     return pausarTerminal(idDe(req), motivo)
   }),
 )
-api.post('/terminais/:id/retomar', acao(async (_corpo, req) => retomarTerminal(idDe(req))))
+api.post(
+  '/terminais/:id/retomar',
+  terminalOuAdmin,
+  acao(async (_corpo, req) => {
+    await confereTerminal(req, idDe(req))
+    return retomarTerminal(idDe(req))
+  }),
+)
 
 // Trânsito
 api.get('/transito/incidentes', async (_req, res) => {
