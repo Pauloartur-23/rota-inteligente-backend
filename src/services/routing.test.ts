@@ -18,8 +18,15 @@ describe('TomTom: URL do calculateRoute', () => {
     expect(p.get('arriveAt')).toBe('2026-11-18T10:00:00-03:00')
   })
 
-  it('não manda arriveAt com chegada no passado (a TomTom recusa): usa o trânsito de agora', () => {
-    expect(new URL(urlTomTom(O, D, new Date('2026-11-18T11:00:00Z'), 'k', agora)).searchParams.has('arriveAt')).toBe(false)
+  it('chegada que já passou vira o mesmo dia da semana e hora na semana que vem (a TomTom recusa o passado)', () => {
+    // 08:00 de quarta (18/11) já passou às 09:00: pede a previsão de quarta que vem, 08:00
+    expect(new URL(urlTomTom(O, D, new Date('2026-11-18T11:00:00Z'), 'k', agora)).searchParams.get('arriveAt')).toBe('2026-11-25T08:00:00-03:00')
+  })
+
+  it('sair agora usa o trânsito de agora; sair amanhã às 14h usa a previsão de amanhã às 14h', () => {
+    const agoraMais1h = new Date(+agora + 60 * 60_000)
+    expect(new URL(urlTomTom(O, D, agoraMais1h, 'k', agora)).searchParams.get('arriveAt')).toBe('2026-11-18T10:00:00-03:00')
+    expect(new URL(urlTomTom(O, D, new Date('2026-11-19T17:00:00Z'), 'k', agora)).searchParams.get('arriveAt')).toBe('2026-11-19T14:00:00-03:00')
   })
 })
 
@@ -69,6 +76,11 @@ describe('TomTom: leitura da resposta', () => {
 
   it('diz onde está o atraso (BR-280 quando o trecho cai nela)', () => {
     expect(r.ondeAtraso).toEqual(['BR-280', 'no caminho'])
+  })
+
+  it('pico previsto pelo horário conta como atraso, mesmo sem lentidão ao vivo (trafficDelay 0)', () => {
+    const pico = { routes: [{ ...resposta.routes[0], summary: { lengthInMeters: 48900, travelTimeInSeconds: 4020, trafficDelayInSeconds: 0, noTrafficTravelTimeInSeconds: 3000 } }] }
+    expect(lerRespostaTomTom(pico, chegada).atrasoTransitoMin).toBe(17)
   })
 
   it('sem rota na resposta, falha (o sistema passa para o OSRM)', () => {

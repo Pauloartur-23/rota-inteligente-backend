@@ -162,7 +162,18 @@ const CAMINHAO = { pesoKg: 57000, comprimentoM: 19.8 }
 /** Horário de São Paulo com fuso explícito, como a TomTom pede (2026-11-18T10:00:00-03:00). */
 const horaSP = (d: Date) => `${d.toLocaleString('sv-SE', { timeZone: 'America/Sao_Paulo' }).replace(' ', 'T')}-03:00`
 
-/** URL do calculateRoute. `arriveAt` só vai quando a chegada é futura (a TomTom recusa horário passado). */
+/**
+ * Horário que a TomTom usa para o trânsito. Chegada futura (sair agora, amanhã às 14h…): ela mesma, e a TomTom junta o
+ * trânsito ao vivo com a previsão daquele horário. Chegada que já passou no relógio real (o dia simulado ficou para trás):
+ * o mesmo dia da semana e hora na semana que vem, para valer o padrão de trânsito daquele horário (ela recusa o passado).
+ */
+export function horarioDoTransito(chegada: Date, agora = new Date()) {
+  let alvo = chegada
+  while (+alvo <= +agora + 5 * MIN) alvo = addMin(alvo, 7 * 1440)
+  return alvo
+}
+
+/** URL do calculateRoute: caminhão, trânsito e chegada (arriveAt) no horário de horarioDoTransito. */
 export function urlTomTom(origem: Ponto, destino: Ponto, chegada: Date, chave: string, agora = new Date()) {
   const p = new URLSearchParams({
     key: chave,
@@ -175,7 +186,7 @@ export function urlTomTom(origem: Ponto, destino: Ponto, chegada: Date, chave: s
     computeTravelTimeFor: 'all',
     sectionType: 'traffic',
   })
-  if (+chegada > +agora + 5 * MIN) p.set('arriveAt', horaSP(chegada))
+  p.set('arriveAt', horaSP(horarioDoTransito(chegada, agora)))
   return `https://api.tomtom.com/routing/1/calculateRoute/${origem.lat},${origem.lng}:${destino.lat},${destino.lng}/json?${p}`
 }
 
@@ -223,7 +234,8 @@ export function lerRespostaTomTom(j: RespostaTomTom, chegada: Date, br280: LatLn
     distanciaKm: s.lengthInMeters / 1000,
     tempoSemTransitoMin: sem,
     tempoComTransitoMin: com,
-    atrasoTransitoMin: s.trafficDelayInSeconds / 60,
+    // o trânsito previsto pelo horário vem embutido no tempo total (trafficDelay só conta a lentidão ao vivo)
+    atrasoTransitoMin: Math.max(s.trafficDelayInSeconds / 60, com - sem),
     partidaCalculada: addMin(chegada, -com),
     chegadaPrevista: chegada,
     polyline: idx.map((i) => pts[i]),
