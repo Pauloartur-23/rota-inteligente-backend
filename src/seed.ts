@@ -1,4 +1,5 @@
 import { CAMINHOES_POR_EMPRESA, EMPRESAS_SEED, NAVIOS_SEED, TERMINAL_SEED, TRANSPORTADORAS_SEED, TRIAGEM_SEED } from './dados-seed'
+import { ligarMotoristaDeTeste } from './contas-teste'
 import { prisma } from './db'
 import { relogio } from './relogio'
 import { gerarCotasDoTerminal } from './services/plano'
@@ -120,6 +121,7 @@ export async function seed() {
   })
 
   await gerarCotasDoTerminal(terminal.id)
+  await ligarMotoristaDeTeste() // caminhões recriados: o motorista de teste volta a ter um com viagem marcada
   return {
     terminais: 1,
     empresas: empresas.size,
