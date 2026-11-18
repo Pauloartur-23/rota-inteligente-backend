@@ -132,8 +132,8 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
     }
   }
 
-  // Triagem: nada é automático. O operador chama o próximo da fila para uma vaga livre e libera para o terminal
-  // (POST /triagens/:id/vagas/:vaga/chamar e /triagens/:id/liberar/:caminhaoId).
+  // Triagem: nada é automático. O caminhão entra numa vaga quando o QR do motorista é lido e sai quando o operador
+  // libera (POST /triagens/:id/ler e /triagens/:id/liberar/:caminhaoId).
 
   const accPT = accDe(m.patioTerminal)
   for (const t of m.terminais.values()) {

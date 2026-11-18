@@ -51,22 +51,34 @@ api.post(
   }),
 )
 
-// O operador chama o primeiro da fila (ordem de chegada ao pátio) para uma vaga disponível e livre
+// Entrada na triagem: o QR do motorista (código de acesso da cota) é lido e o caminhão vai para a primeira vaga livre.
+// Vale também para quem o GPS ainda mostra na estrada: se o QR foi lido, o caminhão está na triagem.
+const PODE_ENTRAR = ['liberado', 'a_caminho', 'atrasado', 'no_patio']
 api.post(
-  '/triagens/:id/vagas/:vaga/chamar',
-  acao(async (_corpo, req) => {
+  '/triagens/:id/ler',
+  acao(async (corpo, req) => {
     const t = await prisma.triagem.findUnique({ where: { id: idDe(req) } })
     if (!t) throw erroHttp(404, 'Triagem não encontrada')
-    const vaga = z.coerce.number().int().min(0).max(t.atendimentosSimultaneos - 1).parse(req.params.vaga)
-    if (lerVagas(t.estadoVagas, t.atendimentosSimultaneos)[vaga] !== 'disponivel') throw erroHttp(409, 'Esta vaga está pausada ou indisponível')
-    if (await prisma.caminhao.count({ where: { triagemId: t.id, status: 'em_triagem', vagaTriagem: vaga } })) throw erroHttp(409, 'Esta vaga já está ocupada')
-    const c = await prisma.caminhao.findFirst({
-      where: { triagemId: t.id, status: 'no_patio', progressoRota: { gte: 1 } },
-      orderBy: [{ horaChegadaPatio: 'asc' }, { id: 'asc' }],
+    const { codigo } = z.object({ codigo: z.string().trim().toUpperCase().length(6, 'O código tem 6 caracteres') }).parse(corpo)
+    const cota = await prisma.cota.findUnique({ where: { codigoAcesso: codigo }, include: { caminhao: true } })
+    const c = cota?.caminhao
+    if (!cota || !c) throw erroHttp(404, `Código ${codigo} não encontrado`)
+    if (c.triagemId !== t.id) throw erroHttp(409, `${c.placa} é de outra triagem`)
+    if (cota.status === 'expirada' || c.status === 'perdeu_vaga') throw erroHttp(409, `${c.placa} perdeu a vaga da janela`)
+    if (c.status === 'em_triagem') throw erroHttp(409, `${c.placa} já está na vaga ${(c.vagaTriagem ?? 0) + 1}`)
+    if (!PODE_ENTRAR.includes(c.status)) throw erroHttp(409, `${c.placa} já passou pela triagem`)
+
+    const ocupadas = new Set((await prisma.caminhao.findMany({ where: { triagemId: t.id, status: 'em_triagem' } })).map((o) => o.vagaTriagem))
+    const vaga = lerVagas(t.estadoVagas, t.atendimentosSimultaneos).findIndex((e, i) => e === 'disponivel' && !ocupadas.has(i))
+    if (vaga < 0) throw erroHttp(409, `Nenhuma vaga livre agora: ${c.placa} aguarda`)
+
+    const agora = relogio.agora()
+    await prisma.caminhao.update({
+      where: { id: c.id },
+      data: { status: 'em_triagem', statusDesde: agora, vagaTriagem: vaga, horaChegadaPatio: c.horaChegadaPatio ?? agora, progressoRota: 1 },
     })
-    if (!c) throw erroHttp(409, 'Ninguém na fila do pátio')
-    await prisma.caminhao.update({ where: { id: c.id }, data: { status: 'em_triagem', statusDesde: relogio.agora(), vagaTriagem: vaga } })
-    await registrar('triagem_chamou', `${t.nome}: ${c.placa} chamado para a vaga ${vaga + 1}.`, { caminhaoId: c.id, triagemId: t.id, vaga }, false)
+    await registrar('triagem_entrada', `${t.nome}: ${c.placa} entrou na vaga ${vaga + 1} (QR lido).`, { caminhaoId: c.id, triagemId: t.id, vaga }, false)
+    return { placa: c.placa, vaga }
   }),
 )
 

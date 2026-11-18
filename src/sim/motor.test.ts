@@ -38,7 +38,7 @@ function mundo(n: number, terminal: Partial<Mundo['terminais'] extends Map<numbe
   return { terminais: new Map([[1, t]]), triagens: new Map([[1, triagem]]), caminhoes, patioTerminal: [[PATIO.lat, PATIO.lng], [t.lat, t.lng]] }
 }
 
-/** Chama o primeiro da fila para a vaga (o que POST /triagens/:id/vagas/:vaga/chamar faz no banco). */
+/** O QR do primeiro que chegou é lido e ele entra na vaga (o que POST /triagens/:id/ler faz no banco). */
 function chamar(m: Mundo, vaga: number, agora: Date) {
   const c = m.caminhoes
     .filter((c) => c.status === 'no_patio' && c.progressoRota >= 1)
@@ -112,7 +112,7 @@ describe('motor da simulação', () => {
     const m = mundo(3)
     rodar(m, 60) // todos chegam (~08:12) e ninguém aperta nada
     expect(m.caminhoes.every((c) => c.status === 'no_patio')).toBe(true)
-    // "Chamar próximo" na vaga 1 puxa o primeiro que chegou; ele só sai quando for liberado
+    // lido o QR, o caminhão entra na vaga 1; ele só sai quando for liberado
     chamar(m, 0, addMin(T0, 60))
     rodar(m, 30, undefined, 60)
     expect(m.caminhoes.filter((c) => c.status === 'em_triagem').map((c) => c.vagaTriagem)).toEqual([0])
