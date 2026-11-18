@@ -132,18 +132,8 @@ export function passo(m: Mundo, agora: Date, s: Saida) {
     }
   }
 
-  // Triagem: o primeiro da fila ocupa uma vaga disponível e livre; só o operador libera (POST /triagens/:id/liberar)
-  for (const tr of new Set(m.caminhoes.map((c) => triagemDe(m, c)))) {
-    const daTriagem = m.caminhoes.filter((c) => triagemDe(m, c) === tr)
-    const ocupadas = new Set(daTriagem.filter((c) => c.status === 'em_triagem').map((c) => c.vagaTriagem))
-    const livres = tr.vagas.flatMap((e, i) => (e === 'disponivel' && !ocupadas.has(i) ? [i] : []))
-    for (const c of daTriagem.filter((c) => c.status === 'no_patio' && c.progressoRota >= 1).sort(porChegada)) {
-      const vaga = livres.shift()
-      if (vaga === undefined) break
-      mudar(c, 'em_triagem', agora)
-      c.vagaTriagem = vaga
-    }
-  }
+  // Triagem: nada é automático. O operador chama o próximo da fila para uma vaga livre e libera para o terminal
+  // (POST /triagens/:id/vagas/:vaga/chamar e /triagens/:id/liberar/:caminhaoId).
 
   const accPT = accDe(m.patioTerminal)
   for (const t of m.terminais.values()) {

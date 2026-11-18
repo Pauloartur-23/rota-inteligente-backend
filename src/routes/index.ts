@@ -51,6 +51,25 @@ api.post(
   }),
 )
 
+// O operador chama o primeiro da fila (ordem de chegada ao pátio) para uma vaga disponível e livre
+api.post(
+  '/triagens/:id/vagas/:vaga/chamar',
+  acao(async (_corpo, req) => {
+    const t = await prisma.triagem.findUnique({ where: { id: idDe(req) } })
+    if (!t) throw erroHttp(404, 'Triagem não encontrada')
+    const vaga = z.coerce.number().int().min(0).max(t.atendimentosSimultaneos - 1).parse(req.params.vaga)
+    if (lerVagas(t.estadoVagas, t.atendimentosSimultaneos)[vaga] !== 'disponivel') throw erroHttp(409, 'Esta vaga está pausada ou indisponível')
+    if (await prisma.caminhao.count({ where: { triagemId: t.id, status: 'em_triagem', vagaTriagem: vaga } })) throw erroHttp(409, 'Esta vaga já está ocupada')
+    const c = await prisma.caminhao.findFirst({
+      where: { triagemId: t.id, status: 'no_patio', progressoRota: { gte: 1 } },
+      orderBy: [{ horaChegadaPatio: 'asc' }, { id: 'asc' }],
+    })
+    if (!c) throw erroHttp(409, 'Ninguém na fila do pátio')
+    await prisma.caminhao.update({ where: { id: c.id }, data: { status: 'em_triagem', statusDesde: relogio.agora(), vagaTriagem: vaga } })
+    await registrar('triagem_chamou', `${t.nome}: ${c.placa} chamado para a vaga ${vaga + 1}.`, { caminhaoId: c.id, triagemId: t.id, vaga }, false)
+  }),
+)
+
 // Vaga de atendimento: disponível, pausada (intervalo) ou indisponível (problema, equipamento quebrado)
 api.post(
   '/triagens/:id/vagas/:vaga',
