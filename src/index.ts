@@ -9,11 +9,16 @@ import { iniciarLaco, reiniciarSimulacao } from './loop'
 import { relogio } from './relogio'
 import { api } from './routes'
 import { auth, garantirAdmin } from './routes/auth'
+import { motorista } from './routes/motorista'
+import { transportadora } from './routes/transportadora'
 import { prepararAoIniciar } from './seed'
+import { garantirEntidadesTransportadoras } from './services/transportadoras'
 
 const app = express()
-app.use(express.json())
+app.use(express.json({ limit: '1mb' })) // a foto de perfil vem em base64
 app.use('/api', auth)
+app.use('/api', transportadora)
+app.use('/api', motorista)
 app.use('/api', api)
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof z.ZodError) {
@@ -30,6 +35,7 @@ setIo(io)
 
 try {
   await garantirAdmin()
+  await garantirEntidadesTransportadoras()
   if (await prepararAoIniciar()) console.log('Dia simulado recomeçado às 08:00 (seed).')
 } catch (e) {
   console.error('Banco não está pronto. Rode "npm run seed" na raiz do projeto.\n', e)
