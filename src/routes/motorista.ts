@@ -89,14 +89,53 @@ motorista.get('/motorista/viagem', exige('motorista'), async (req, res) => {
 })
 
 // Próximas viagens do motorista: as cargas de pedidos em que o operador o designou
-const cargaPublica = (c: { id: number; placa: string; toneladas: number; data: Date | null; pedido: { codigo: string; cliente: string; tipoOperacao: string; produto: string; origem: string; navio: string | null; prazo: Date | null } }) => ({
+type CargaDoPedido = {
+  id: number
+  placa: string
+  toneladas: number
+  voltas: number
+  data: Date | null
+  pedido: {
+    codigo: string | null
+    cliente: string
+    tipoOperacao: string
+    produto: string
+    origem: string
+    navio: string | null
+    prazo: Date | null
+    horasPorVolta: number | null
+    terminal: { nome: string } | null
+    cargas: { id: number }[]
+  }
+}
+// Horário de cada volta (a cada horasPorVolta) e o lugar na fila do pedido: por enquanto, a ordem de saída
+// dos caminhões do pedido. shortcut: a fila real (com as outras transportadoras e o terminal) entra depois.
+const cargaPublica = ({ pedido: { cargas, terminal, horasPorVolta, ...pedido }, ...c }: CargaDoPedido) => ({
   id: c.id,
   placa: c.placa,
   toneladas: c.toneladas,
+  voltas: c.voltas,
   data: c.data,
-  pedido: c.pedido,
+  horarios: c.data ? Array.from({ length: c.voltas }, (_, k) => new Date(c.data!.getTime() + k * (horasPorVolta ?? 0) * 3_600_000)) : [],
+  fila: { posicao: cargas.findIndex((x) => x.id === c.id) + 1, total: cargas.length },
+  pedido: { ...pedido, terminal: terminal?.nome ?? null, horasPorVolta },
 })
-const incluirPedido = { pedido: { select: { codigo: true, cliente: true, tipoOperacao: true, produto: true, origem: true, navio: true, prazo: true } } }
+const incluirPedido = {
+  pedido: {
+    select: {
+      codigo: true,
+      cliente: true,
+      tipoOperacao: true,
+      produto: true,
+      origem: true,
+      navio: true,
+      prazo: true,
+      horasPorVolta: true,
+      terminal: { select: { nome: true } },
+      cargas: { select: { id: true }, orderBy: [{ data: 'asc' as const }, { id: 'asc' as const }] },
+    },
+  },
+}
 
 motorista.get('/motorista/cargas', exige('motorista'), async (req, res) => {
   const cargas = await prisma.carga.findMany({ where: { motoristaId: req.usuario!.id }, orderBy: [{ data: 'asc' }, { id: 'asc' }], include: incluirPedido })

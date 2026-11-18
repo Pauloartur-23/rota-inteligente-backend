@@ -186,6 +186,19 @@ auth.post('/auth/senha', exige(), async (req, res) => {
   res.json({ ok: true })
 })
 
+// Esqueci a senha: gera outra, troca e manda por email. A resposta é sempre a mesma, para não revelar quem tem conta.
+const ultimoPedido = new Map<string, number>() // shortcut: em memória e por processo; vira tabela se rodar mais de uma instância
+auth.post('/auth/esqueci', async (req, res) => {
+  const { email: e } = z.object({ email }).parse(req.body)
+  const agora = Date.now()
+  if (agora - (ultimoPedido.get(e) ?? 0) > 2 * 60_000) {
+    ultimoPedido.set(e, agora) // no máximo um email a cada 2 minutos por endereço
+    const u = await prisma.usuario.findUnique({ where: { email: e } })
+    if (u) await reenviarAcesso(u).catch((err) => console.warn(`[esqueci] ${(err as Error).message}`))
+  }
+  res.json({ ok: true })
+})
+
 // Porto: aprova ou recusa os pedidos
 auth.get('/admin/cadastros', exige('admin'), async (req, res) => {
   const status = z.enum(['pendente', 'aprovado', 'recusado']).default('pendente').parse(req.query.status)
