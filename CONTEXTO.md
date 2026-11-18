@@ -113,12 +113,8 @@ O relógio simulado anda **1 minuto a cada 2 s reais** (`MS_POR_MINUTO` em `conf
 
 ### Filas no mapa e vista inclinada
 - Os mapas começam inclinados (45°, `INCLINACAO` em `MapaBase.vue`), e a vista "Região" e o "Enquadrar filtrados" mantêm essa inclinação.
-- `movimento.ts` desenha **sem caminhão em cima de caminhão**. O espaço mínimo é o comprimento do caminhão *na tela* no zoom atual (`pxPorMetro`), vezes 1,15.
-  - Na estrada, no mesmo caminho, quem vem atrás espera o da frente.
-  - Onde rotas diferentes entram na mesma estrada (mesmo sentido, ±35°), quem tem mais estrada pela frente espera.
-  - Parados a menos de 600 m uns dos outros (garagem, triagem, berços) formam fileiras de 4, virados para leste, com a fila crescendo para oeste.
-  - De perto, quando o caminhão fica menor que a vaga de 45 m, as vagas do servidor são usadas como estão.
-  - É só desenho: o servidor segue com a posição real.
+- `movimento.ts`: cada caminhão fica **na posição real** e, quando há vizinhos colados, **encolhe**: escala = distância na tela até o mais próximo ÷ comprimento do caminhão nesse zoom, entre 0,35 e 1. Antes eles eram empurrados para trás em fila, o que parecia que estavam atrasados.
+- Parados na garagem sem viagem (`na_fila_empresa`, `concluido`) não aparecem no mapa, só na lista (`FORA_DO_MAPA` em `caminhao3d.ts`).
 
 ### Modelo do porto e Minha conta
 - `public/models/porto-low-poly.glb`: aparece no ponto do porto e em cada terminal, com uns 500 m de largura e no mínimo cerca de 60 px de longe (`camadasDosLocais` em `marcadores.ts`). Os rótulos ficam ao lado. `LUZES` foi exportado de `marcadores.ts` para a página Locais.
