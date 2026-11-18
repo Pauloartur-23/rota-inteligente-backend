@@ -144,20 +144,23 @@ model UsoApi {
 
 // Login. Perfis: admin (porto) | cliente | transportadora | terminal | triagem | operador | motorista
 model Organizacao {
-  id         Int         @id @default(autoincrement())
-  tipo       String // cliente | transportadora | terminal | triagem
-  nome       String
-  documento  String // CNPJ
-  email      String
-  telefone   String      @default("")
-  dados      String      @default("{}") // JSON com os campos específicos do tipo
-  status     String      @default("pendente") // pendente | aprovado | recusado
-  motivo     String? // motivo da recusa
-  criadoEm   DateTime    @default(now())
-  usuarios   Usuario[]
-  caminhoes  Caminhao[]
-  veiculos   Veiculo[]
-  atividades Atividade[]
+  id            Int            @id @default(autoincrement())
+  tipo          String // cliente | transportadora | terminal | triagem
+  nome          String
+  documento     String // CNPJ
+  email         String
+  telefone      String         @default("")
+  dados         String         @default("{}") // JSON com os campos específicos do tipo
+  status        String         @default("pendente") // pendente | aprovado | recusado
+  motivo        String? // motivo da recusa
+  criadoEm      DateTime       @default(now())
+  usuarios      Usuario[]
+  caminhoes     Caminhao[]
+  veiculos      Veiculo[]
+  atividades    Atividade[]
+  codigoConvite String?        @unique // motoristas e operadores usam para pedir entrada na equipe
+  pedidosEquipe PedidoEquipe[]
+  pedidos       Pedido[]
 }
 
 model Usuario {
@@ -172,6 +175,7 @@ model Usuario {
   criadoEm      DateTime     @default(now())
   sessoes       Sessao[]
   caminhoes     Caminhao[]
+  cargas        Carga[]
 }
 
 model Sessao {
@@ -200,4 +204,48 @@ model Atividade {
   usuarioNome   String
   descricao     String
   criadoEm      DateTime    @default(now())
+}
+
+// Motorista ou operador que se cadastrou pelo site com o código de convite; a transportadora aprova
+model PedidoEquipe {
+  id            Int         @id @default(autoincrement())
+  organizacaoId Int
+  organizacao   Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  perfil        String // motorista | operador
+  nome          String
+  email         String
+  dados         String      @default("{}")
+  status        String      @default("pendente") // pendente | aprovado | recusado
+  criadoEm      DateTime    @default(now())
+}
+
+// Pedido de transporte do cliente. O operador abre pelo código e divide a carga em caminhões.
+// shortcut: enquanto a área do cliente não existe, alguns pedidos de demonstração são criados ao subir.
+model Pedido {
+  id               Int          @id @default(autoincrement())
+  codigo           String       @unique
+  cliente          String
+  tipoOperacao     String // exportacao | importacao
+  produto          String
+  toneladas        Float
+  origem           String
+  navio            String?
+  prazo            DateTime?
+  transportadoraId Int?
+  transportadora   Organizacao? @relation(fields: [transportadoraId], references: [id])
+  criadoEm         DateTime     @default(now())
+  cargas           Carga[]
+}
+
+// Parte do pedido que vai num caminhão, com o motorista designado
+model Carga {
+  id          Int       @id @default(autoincrement())
+  pedidoId    Int
+  pedido      Pedido    @relation(fields: [pedidoId], references: [id], onDelete: Cascade)
+  placa       String
+  motoristaId Int?
+  motorista   Usuario?  @relation(fields: [motoristaId], references: [id], onDelete: SetNull)
+  toneladas   Float
+  data        DateTime?
+  criadoEm    DateTime  @default(now())
 }

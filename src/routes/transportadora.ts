@@ -1,6 +1,8 @@
 import { type Request, Router } from 'express'
 import { z } from 'zod'
+import { membro } from '../auth/documentos'
 import { enviarEmail } from '../auth/email'
+import { randomBytes } from 'node:crypto'
 import { prisma } from '../db'
 import { relogio } from '../relogio'
 import { alertasDa, comparacaoSemSistema, pontual, rotaDa, situacaoDoMotorista, viagensDa } from '../services/transportadoras'
@@ -18,17 +20,6 @@ const anotar = (req: Request, descricao: string) =>
 
 
 // ---------- Equipe ----------
-const membro = z.discriminatedUnion('perfil', [
-  z.object({ perfil: z.literal('operador'), nome: texto(), email }),
-  z.object({
-    perfil: z.literal('motorista'),
-    nome: texto(),
-    email,
-    cnh: texto(20),
-    cnhValidade: z.iso.date().optional().or(z.literal('').transform(() => undefined)),
-    telefone: z.string().trim().max(30).default(''),
-  }),
-])
 
 transportadora.get('/transportadora/equipe', equipe, async (req, res) => {
   const lista = await prisma.usuario.findMany({
@@ -84,6 +75,68 @@ transportadora.post('/transportadora/equipe/:id/reenviar', dona, async (req, res
   const u = await membroDaOrg(req)
   await reenviarAcesso(u)
   await anotar(req, `Reenviou o acesso de ${u.nome}`)
+  res.json({ ok: true })
+})
+
+// Importação em lote (planilha CSV ou Excel lida no navegador): cada linha válida vira um acesso por email.
+// Linhas com erro voltam com o motivo e não impedem as outras.
+transportadora.post('/transportadora/equipe/importar', dona, async (req, res) => {
+  const { perfil, linhas } = z
+    .object({ perfil: z.enum(['motorista', 'operador']), linhas: z.array(z.record(z.string(), z.unknown())).min(1).max(200) })
+    .parse(req.body)
+  const criados: string[] = []
+  const erros: { linha: number; erro: string }[] = []
+  for (const [i, linha] of linhas.entries()) {
+    const r = membro.safeParse({ ...linha, perfil })
+    if (!r.success) {
+      erros.push({ linha: i + 2, erro: r.error.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') })
+      continue
+    }
+    const { perfil: p, nome, email: e, ...resto } = r.data
+    try {
+      await emailLivre(e)
+      await criarUsuarioComEmail({ email: e, nome, perfil: p, organizacaoId: orgDe(req), dados: JSON.stringify(resto) })
+      criados.push(nome)
+    } catch (err) {
+      erros.push({ linha: i + 2, erro: (err as Error).message })
+    }
+  }
+  if (criados.length) await anotar(req, `Importou ${criados.length} ${perfil}${criados.length === 1 ? '' : 'es'} por planilha`)
+  res.json({ criados: criados.length, erros })
+})
+
+// Código de convite: motoristas e operadores pedem entrada na equipe pelo site com ele
+const novoCodigo = () => randomBytes(4).toString('hex').toUpperCase().slice(0, 6)
+transportadora.get('/transportadora/convite', dona, async (req, res) => {
+  let o = await prisma.organizacao.findUniqueOrThrow({ where: { id: orgDe(req) } })
+  if (!o.codigoConvite) o = await prisma.organizacao.update({ where: { id: o.id }, data: { codigoConvite: novoCodigo() } })
+  res.json({ codigo: o.codigoConvite })
+})
+transportadora.post('/transportadora/convite/novo', dona, async (req, res) => {
+  const o = await prisma.organizacao.update({ where: { id: orgDe(req) }, data: { codigoConvite: novoCodigo() } })
+  await anotar(req, 'Gerou um novo código de convite')
+  res.json({ codigo: o.codigoConvite })
+})
+
+transportadora.get('/transportadora/pedidos-equipe', dona, async (req, res) => {
+  const lista = await prisma.pedidoEquipe.findMany({ where: { organizacaoId: orgDe(req), status: 'pendente' }, orderBy: { criadoEm: 'asc' } })
+  res.json(lista.map((p) => ({ ...p, dados: JSON.parse(p.dados) })))
+})
+transportadora.post('/transportadora/pedidos-equipe/:id/aprovar', dona, async (req, res) => {
+  const p = await prisma.pedidoEquipe.findFirst({ where: { id: idDe(req), organizacaoId: orgDe(req), status: 'pendente' } })
+  if (!p) throw erro(404, 'Pedido de entrada não encontrado')
+  if (await prisma.usuario.findUnique({ where: { email: p.email } })) throw erro(409, 'Já existe um usuário com este email')
+  const usuario = await criarUsuarioComEmail({ email: p.email, nome: p.nome, perfil: p.perfil, organizacaoId: orgDe(req), dados: p.dados }, async (tx) => {
+    const r = await tx.pedidoEquipe.updateMany({ where: { id: p.id, status: 'pendente' }, data: { status: 'aprovado' } })
+    if (!r.count) throw erro(409, 'Este pedido já foi tratado')
+  })
+  await anotar(req, `Aprovou a entrada do ${p.perfil} ${p.nome}`)
+  res.json({ ok: true, usuario })
+})
+transportadora.post('/transportadora/pedidos-equipe/:id/recusar', dona, async (req, res) => {
+  const r = await prisma.pedidoEquipe.updateMany({ where: { id: idDe(req), organizacaoId: orgDe(req), status: 'pendente' }, data: { status: 'recusado' } })
+  if (!r.count) throw erro(404, 'Pedido de entrada não encontrado')
+  await anotar(req, 'Recusou um pedido de entrada na equipe')
   res.json({ ok: true })
 })
 
@@ -193,4 +246,69 @@ transportadora.delete('/transportadora/frota/:id', dona, async (req, res) => {
 
 transportadora.get('/transportadora/atividades', equipe, async (req, res) => {
   res.json(await prisma.atividade.findMany({ where: { organizacaoId: orgDe(req) }, orderBy: { id: 'desc' }, take: 50 }))
+})
+
+// ---------- Pedidos (o operador divide a carga em caminhões e motoristas) ----------
+const resumoPedido = (p: { toneladas: number; cargas: { toneladas: number }[] }) => {
+  const dividido = p.cargas.reduce((t, c) => t + c.toneladas, 0)
+  return { dividido, falta: Math.max(0, p.toneladas - dividido), status: dividido <= 0 ? 'aberto' : dividido >= p.toneladas ? 'planejado' : 'em_planejamento' }
+}
+const pedidoDaOrg = async (req: Request) => {
+  const p = await prisma.pedido.findFirst({
+    where: { id: idDe(req), transportadoraId: orgDe(req) },
+    include: { cargas: { orderBy: { id: 'asc' }, include: { motorista: { select: { id: true, nome: true } } } } },
+  })
+  if (!p) throw erro(404, 'Pedido não encontrado')
+  return p
+}
+
+transportadora.get('/transportadora/pedidos', equipe, async (req, res) => {
+  const lista = await prisma.pedido.findMany({ where: { transportadoraId: orgDe(req) }, orderBy: { criadoEm: 'desc' }, include: { cargas: true } })
+  res.json(lista.map(({ cargas, ...p }) => ({ ...p, caminhoes: cargas.length, ...resumoPedido({ ...p, cargas }) })))
+})
+
+// Abre o pedido do cliente pelo código; a partir daí ele fica com esta transportadora
+transportadora.post('/transportadora/pedidos/abrir', equipe, async (req, res) => {
+  const { codigo } = z.object({ codigo: z.string().trim().toUpperCase().min(3).max(30) }).parse(req.body)
+  const p = await prisma.pedido.findUnique({ where: { codigo } })
+  if (!p) throw erro(404, 'Nenhum pedido com este código. Confira com o cliente.')
+  if (p.transportadoraId && p.transportadoraId !== orgDe(req)) throw erro(409, 'Este pedido já está com outra transportadora')
+  if (!p.transportadoraId) {
+    await prisma.pedido.update({ where: { id: p.id }, data: { transportadoraId: orgDe(req) } })
+    await anotar(req, `Abriu o pedido ${p.codigo}`)
+  }
+  res.json({ id: p.id })
+})
+
+transportadora.get('/transportadora/pedidos/:id', equipe, async (req, res) => {
+  const p = await pedidoDaOrg(req)
+  res.json({ ...p, ...resumoPedido(p) })
+})
+
+transportadora.post('/transportadora/pedidos/:id/cargas', equipe, async (req, res) => {
+  const p = await pedidoDaOrg(req)
+  const c = z
+    .object({
+      placa: z.string().trim().toUpperCase().regex(/^[A-Z]{3}-?\d[A-Z0-9]\d{2}$/, 'Placa inválida').transform((x) => x.replace('-', '')),
+      motoristaId: z.number().int().positive().nullable(),
+      toneladas: z.coerce.number().positive().max(100),
+      data: z.iso.date().optional().or(z.literal('').transform(() => undefined)),
+    })
+    .parse(req.body)
+  const { falta } = resumoPedido(p)
+  if (c.toneladas > falta + 0.001) throw erro(400, `Faltam só ${falta.toLocaleString('pt-BR')} t para dividir neste pedido`)
+  if (c.motoristaId && !(await prisma.usuario.findFirst({ where: { id: c.motoristaId, organizacaoId: orgDe(req), perfil: 'motorista' } })))
+    throw erro(404, 'Motorista não encontrado')
+  await prisma.carga.create({ data: { pedidoId: p.id, placa: c.placa, motoristaId: c.motoristaId, toneladas: c.toneladas, data: c.data ? new Date(c.data + 'T12:00:00') : null } })
+  await anotar(req, `Dividiu ${c.toneladas} t do pedido ${p.codigo} no caminhão ${c.placa}`)
+  res.status(201).json({ ok: true })
+})
+
+transportadora.delete('/transportadora/pedidos/:id/cargas/:cargaId', equipe, async (req, res) => {
+  const p = await pedidoDaOrg(req)
+  const cargaId = z.coerce.number().int().positive().parse(req.params.cargaId)
+  const r = await prisma.carga.deleteMany({ where: { id: cargaId, pedidoId: p.id } })
+  if (!r.count) throw erro(404, 'Caminhão não encontrado neste pedido')
+  await anotar(req, `Tirou um caminhão do pedido ${p.codigo}`)
+  res.json({ ok: true })
 })
