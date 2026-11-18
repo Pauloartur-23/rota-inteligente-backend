@@ -6,6 +6,8 @@ import { prisma } from '../db'
 import { sujo } from '../eventos'
 import { emitirEstado } from '../loop'
 import { criarEntidadeAprovada } from '../services/entidades'
+import { MODO_DEMO } from '../config'
+import { CONTAS_TESTE } from '../contas-teste'
 
 // Login, troca de senha e pedidos de cadastro (aprovados pelo porto). A transportadora fica em ./transportadora.ts
 export const auth = Router()
@@ -229,3 +231,20 @@ auth.post('/admin/cadastros/:id/recusar', exige('admin'), async (req, res) => {
   res.json({ ok: true })
 })
 
+
+// Versão de teste (MODO_DEMO=1): entra em qualquer perfil sem senha, para a apresentação trocar de tela rápido
+const PERFIS_DEMO = ['admin', 'terminal', 'triagem', 'transportadora', 'operador', 'motorista', 'cliente'] as const
+auth.get('/demo', (_req, res) => {
+  res.json({ ativo: MODO_DEMO, perfis: MODO_DEMO ? PERFIS_DEMO : [] })
+})
+
+auth.post('/demo/entrar', async (req, res) => {
+  if (!MODO_DEMO) throw erro(404, 'Modo demonstração desligado')
+  const { perfil } = z.object({ perfil: z.enum(PERFIS_DEMO) }).parse(req.body)
+  const conta = CONTAS_TESTE.find((c) => c.perfil === perfil)
+  const u = await prisma.usuario.findFirst({ where: conta ? { email: conta.email } : { perfil: 'admin' }, orderBy: { id: 'asc' }, include: { organizacao: true } })
+  if (!u) throw erro(404, `Conta de teste de ${perfil} não existe`)
+  const token = novoToken()
+  await prisma.sessao.create({ data: { token, usuarioId: u.id } })
+  res.json({ token, usuario: publico(u) })
+})

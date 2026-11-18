@@ -2,6 +2,8 @@ import 'dotenv/config'
 
 export const PORT = Number(process.env.PORT) || 3001
 export const TOMTOM_API_KEY = process.env.TOMTOM_API_KEY?.trim() || ''
+// Versão de teste para apresentação: o site mostra botões que entram em cada perfil sem senha (nunca ligar em produção)
+export const MODO_DEMO = process.env.MODO_DEMO?.trim() === '1'
 export const ROTAS_PROVEDOR = process.env.ROTAS_PROVEDOR?.trim() || '' // "demo" força o modo offline
 
 // Porto de São Francisco do Sul (cais público, aproximado). Os terminais e as triagens ficam no banco, com localização própria.

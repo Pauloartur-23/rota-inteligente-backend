@@ -1,5 +1,5 @@
 import { CAMINHOES_POR_EMPRESA, EMPRESAS_SEED, NAVIOS_SEED, TERMINAL_SEED, TRANSPORTADORAS_SEED, TRIAGEM_SEED } from './dados-seed'
-import { ligarMotoristaDeTeste } from './contas-teste'
+import { ligarContasDeTeste, soltarContasDeTeste } from './contas-teste'
 import { prisma } from './db'
 import { relogio } from './relogio'
 import { gerarCotasDoTerminal } from './services/plano'
@@ -23,6 +23,7 @@ export async function seed() {
   // Cadastro do porto e do terminal sobrevive ao recomeço do dia: transportadoras, cota diária e divisão ficam.
   // Entidades aprovadas pelo porto (organizacaoId) também ficam; só as do seed são recriadas.
   const seu = { organizacaoId: null }
+  await soltarContasDeTeste() // o terminal e a triagem do seed, ligados às contas de teste, também são recriados
   const antigo = await prisma.terminal.findFirst({ where: seu, orderBy: { id: 'asc' }, include: { cotasTransportadoras: true } })
   await prisma.$transaction([
     prisma.cota.deleteMany(),
@@ -41,6 +42,7 @@ export async function seed() {
   const terminal = await prisma.terminal.create({ data: { ...TERMINAL_SEED, triagemId: triagem.id, cotaDiaria: antigo?.cotaDiaria } })
   // terminais aprovados que usavam a triagem do seed (apagada acima, SetNull) voltam a usar a nova
   await prisma.terminal.updateMany({ where: { triagemId: null }, data: { triagemId: triagem.id } })
+  await ligarContasDeTeste() // já: as telas do terminal e da triagem de teste não ficam sem dono enquanto o dia é montado
   if (!(await prisma.transportadora.count())) {
     for (const { cota, ...t } of TRANSPORTADORAS_SEED) {
       const r = await prisma.transportadora.create({ data: { ...t, email: `contato@${t.nome.toLowerCase().normalize('NFD').replace(/[^a-z]/g, '')}.com.br` } })
@@ -121,7 +123,7 @@ export async function seed() {
   })
 
   await gerarCotasDoTerminal(terminal.id)
-  await ligarMotoristaDeTeste() // caminhões recriados: o motorista de teste volta a ter um com viagem marcada
+  await ligarContasDeTeste() // caminhões, terminal e triagem recriados: as contas de teste voltam a ser donas deles
   return {
     terminais: 1,
     empresas: empresas.size,

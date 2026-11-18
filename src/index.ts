@@ -43,7 +43,7 @@ try {
   await garantirAdmin()
   await garantirEntidadesTransportadoras()
   if (await prepararAoIniciar()) console.log('Dia simulado recomeçado às 08:00 (seed).')
-  await garantirContasDeTeste() // só com TESTE_SENHA no .env
+  await garantirContasDeTeste() // só com TESTE_SENHA ou MODO_DEMO no .env
 } catch (e) {
   console.error('Banco não está pronto. Rode "npm run seed" na raiz do projeto.\n', e)
   process.exit(1)

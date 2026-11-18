@@ -1,19 +1,32 @@
-// Contas de teste para a demonstração: transportadora, operador e motorista da Transportes Babitonga (do seed).
-// Só existem com TESTE_SENHA no .env (como o ADMIN_SENHA): um servidor de verdade sem essa variável não ganha logins conhecidos.
-import { hashSenha } from './auth/senha'
+// Contas de teste para a demonstração: uma por perfil. Transportadora, operador e motorista são da Transportes Babitonga
+// (do seed); terminal e triagem ficam ligados ao terminal e à triagem do seed; o cliente tem organização própria.
+// Só existem com TESTE_SENHA ou MODO_DEMO no .env: um servidor de verdade sem essas variáveis não ganha logins conhecidos.
+import { MODO_DEMO } from './config'
+import { gerarSenha, hashSenha } from './auth/senha'
 import { TRANSPORTADORAS_SEED } from './dados-seed'
 import { prisma } from './db'
 
 const SEED = TRANSPORTADORAS_SEED[0] // Transportes Babitonga
-export const CONTAS_TESTE = [
+type Conta = { email: string; nome: string; perfil: string; dados: Record<string, string>; org?: 'terminal' | 'triagem' | 'cliente' }
+export const CONTAS_TESTE: readonly Conta[] = [
   { email: 'transportadora@teste.local', nome: 'Transportes Babitonga (teste)', perfil: 'transportadora', dados: {} },
   { email: 'operador@teste.local', nome: 'Olívia Operadora (teste)', perfil: 'operador', dados: {} },
   { email: 'motorista@teste.local', nome: 'Mário Motorista (teste)', perfil: 'motorista', dados: { cnh: '00000000000', telefone: '(47) 90000-0000' } },
-] as const
+  { email: 'terminal@teste.local', nome: 'Terminal Graneleiro SFS (teste)', perfil: 'terminal', dados: {}, org: 'terminal' },
+  { email: 'triagem@teste.local', nome: 'Pátio Rocio Grande (teste)', perfil: 'triagem', dados: {}, org: 'triagem' },
+  { email: 'cliente@teste.local', nome: 'Cooperativa Exemplo (teste)', perfil: 'cliente', dados: {}, org: 'cliente' },
+]
 
-/** Cria (uma vez) a organização e os logins de teste e liga a Transportes Babitonga do seed a ela. */
+/** Organização própria das contas de terminal, triagem e cliente (achada pelo email da conta). */
+async function orgPropria(c: Conta) {
+  const achada = await prisma.organizacao.findFirst({ where: { email: c.email, tipo: c.org } })
+  return achada ?? prisma.organizacao.create({ data: { tipo: c.org!, nome: c.nome, documento: '00.000.000/0000-00', email: c.email, status: 'aprovado', dados: '{}' } })
+}
+
+/** Cria (uma vez) as organizações e os logins de teste e liga a Transportes Babitonga do seed a eles. */
 export async function garantirContasDeTeste() {
-  const senha = process.env.TESTE_SENHA?.trim()
+  // no modo demonstração ninguém digita a senha (entra pelo botão do perfil): sem TESTE_SENHA, uma aleatória
+  const senha = process.env.TESTE_SENHA?.trim() || (MODO_DEMO ? gerarSenha() : '')
   if (!senha) return
   const transp = await prisma.transportadora.findUnique({ where: { cnpj: SEED.cnpj } })
   if (!transp) return // banco sem as transportadoras do seed
@@ -26,17 +39,37 @@ export async function garantirContasDeTeste() {
   }
   for (const c of CONTAS_TESTE) {
     if (await prisma.usuario.findUnique({ where: { email: c.email } })) continue // já existe: não troca a senha de quem mudou
-    await prisma.usuario.create({ data: { email: c.email, nome: c.nome, perfil: c.perfil, organizacaoId: org.id, dados: JSON.stringify(c.dados), senhaHash: hashSenha(senha) } })
+    const organizacaoId = c.org ? (await orgPropria(c)).id : org.id
+    await prisma.usuario.create({ data: { email: c.email, nome: c.nome, perfil: c.perfil, organizacaoId, dados: JSON.stringify(c.dados), senhaHash: hashSenha(senha) } })
   }
-  await ligarMotoristaDeTeste()
-  console.log(`Contas de teste: ${CONTAS_TESTE.map((c) => c.email).join(', ')} (senha em TESTE_SENHA)`)
+  await ligarContasDeTeste()
+  console.log(`Contas de teste: ${CONTAS_TESTE.map((c) => c.email).join(', ')}${MODO_DEMO ? ' (modo demonstração ligado)' : ''}`)
+}
+
+const orgsDe = async (tipo: 'terminal' | 'triagem') =>
+  (await prisma.organizacao.findMany({ where: { tipo, email: { in: CONTAS_TESTE.map((c) => c.email) } }, select: { id: true } })).map((o) => o.id)
+
+/** Antes do seed: solta o terminal e a triagem do seed das contas de teste, para o seed apagá-los e recriá-los. */
+export async function soltarContasDeTeste() {
+  await prisma.terminal.updateMany({ where: { organizacaoId: { in: await orgsDe('terminal') } }, data: { organizacaoId: null } })
+  await prisma.triagem.updateMany({ where: { organizacaoId: { in: await orgsDe('triagem') } }, data: { organizacaoId: null } })
 }
 
 /**
- * O motorista de teste dirige um caminhão da Transportes Babitonga com viagem marcada (o que sai primeiro), para a
- * página dele mostrar a hora de saída e o QR da guarita. Os caminhões são recriados a cada dia: roda depois do seed.
+ * Depois do seed (os caminhões, o terminal e a triagem são recriados a cada dia): o motorista de teste dirige um caminhão
+ * da Transportes Babitonga com viagem marcada, e as contas de terminal e triagem voltam a ser donas dos do seed.
  */
-export async function ligarMotoristaDeTeste() {
+export async function ligarContasDeTeste() {
+  const [orgTerminal] = await orgsDe('terminal')
+  const [orgTriagem] = await orgsDe('triagem')
+  if (orgTerminal && !(await prisma.terminal.findUnique({ where: { organizacaoId: orgTerminal } }))) {
+    const t = await prisma.terminal.findFirst({ where: { organizacaoId: null }, orderBy: { id: 'asc' } })
+    if (t) await prisma.terminal.update({ where: { id: t.id }, data: { organizacaoId: orgTerminal } })
+  }
+  if (orgTriagem && !(await prisma.triagem.findUnique({ where: { organizacaoId: orgTriagem } }))) {
+    const t = await prisma.triagem.findFirst({ where: { organizacaoId: null }, orderBy: { id: 'asc' } })
+    if (t) await prisma.triagem.update({ where: { id: t.id }, data: { organizacaoId: orgTriagem } })
+  }
   const m = await prisma.usuario.findUnique({ where: { email: CONTAS_TESTE[2].email } })
   const transp = await prisma.transportadora.findUnique({ where: { cnpj: SEED.cnpj } })
   if (!m || !transp) return

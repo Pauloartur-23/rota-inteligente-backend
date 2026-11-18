@@ -28,5 +28,7 @@ services:
         sync: false
       - key: EMAIL_REMETENTE
         sync: false
+      - key: MODO_DEMO # versão de teste: botões no site entram em cada perfil sem senha (apresentação)
+        value: 1
       - key: TESTE_SENHA # opcional: logins de teste da transportadora, operador e motorista
         sync: false
